@@ -1,23 +1,27 @@
 # ============================================================
 # Predicted VO2 (ml/min) and Percent Predicted Calculator
+# Version 2.4: correct Gavotto 2023 Z-score interpretation; preserve repeat-last workflow
 #
 # Equations (all return ml/min unless noted):
-#   1) Cooper 1984 (weight-based, children)  -> ml/min
-#   2) Cooper 1984 (height-based, children)  -> ml/min
-#   3) Hansen/Wasserman 2001 (textbook clinical ET) -> ml/min
-#   4) Wasserman 1999 simplified (Pistea table; cycle) -> ml/min
-#   5) FRIEND 2017 (Myers; ml/kg/min -> ml/min)
-#   6) FRIEND 2018 (De Souza; ml/kg/min -> ml/min; treadmill/cycle)
-#   7) Blackie 1989 (adults >55 years; cycle ergometry) -> ml/min
-#   8) Jones 1985 (cycle ergometry) -> ml/min
-#   9) Koch 2009 / SHIP (age >65 implementation from Pistea table) -> ml/min
-#  10) Hakola 2011 (ages 57-78; cycle ergometry) -> ml/min
+#   1) Cooper 1984 (weight-based, children) -> ml/min
+#   2) Cooper 1984 (height-based, children) -> ml/min
+#   3) Gavotto 2023 (pediatric Z-score model; cycle) -> expected ml/min at Z=0 + patient Z-score
+#   4) Burstein 2021 (pediatric age/sex/BMI/race model; cycle) -> ml/min
+#   5) Hansen/Wasserman 2001 (textbook clinical ET) -> ml/min
+#   6) Wasserman 1999 simplified (Pistea table; cycle) -> ml/min
+#   7) FRIEND 2017 (Myers; ml/kg/min -> ml/min)
+#   8) FRIEND 2018 (De Souza; ml/kg/min -> ml/min; treadmill/cycle)
+#   9) Blackie 1989 (adults >55 years; cycle ergometry) -> ml/min
+#  10) Jones 1985 (cycle ergometry) -> ml/min
+#  11) Koch 2009 / SHIP (age >65 implementation from Pistea table) -> ml/min
+#  12) Hakola 2011 (ages 57-78; cycle ergometry) -> ml/min
 #
 # Units expected:
 #   sex               = Male/Female (or M/F; normalized)
 #   age               = years
 #   height            = cm
 #   weight            = kg
+#   race               = White/Black/Other (required only for Burstein 2021)
 #   test_mode         = Treadmill/Cycle
 #   Peak_VO2_ml_min   = measured peak VO2 (ml/min)
 #
@@ -30,6 +34,8 @@
 #   - Helper functions + equations are defined first.
 #   - Bulk DF calculator provided for reuse.
 #   - Interactive prompt runs only when interactive().
+#   - Gavotto 2023 is interpreted using a Z-score, not percent predicted.
+#   - For Gavotto 2023, impaired aerobic fitness is defined as Z < -2.
 # ============================================================
 
 
@@ -42,6 +48,28 @@ normalize_sex <- function(sex) {
   if (s %in% c("m", "male")) return("Male")
   if (s %in% c("f", "female")) return("Female")
   stop("sex must be Male/Female (or M/F).")
+}
+
+normalize_race <- function(race, allow_missing = FALSE) {
+  r <- tolower(trimws(as.character(race)))
+
+  if (length(r) != 1 || is.na(r) || r == "") {
+    if (isTRUE(allow_missing)) return(NA_character_)
+    stop("race must be White, Black, or Other for the Burstein 2021 equation.")
+  }
+
+  if (r %in% c("w", "white", "caucasian")) return("White")
+  if (r %in% c("b", "black", "african american", "african-american")) {
+    return("Black")
+  }
+  if (r %in% c(
+    "o", "other", "non-white non-black", "nonwhite nonblack",
+    "non-white/non-black"
+  )) {
+    return("Other")
+  }
+
+  stop("race must be White, Black, or Other for the Burstein 2021 equation.")
 }
 
 normalize_test_mode <- function(test_mode) {
@@ -358,6 +386,130 @@ pred_hakola2011 <- function(sex, age) {
 }
 
 
+# ------------------------------------------------------------
+# Gavotto 2023 - pediatric cycle ergometry
+# Reference values of aerobic fitness in the contemporary
+# paediatric population (Gavotto et al., Eur J Prev Cardiol 2023).
+# This is the source article containing the published VO2max Z-score equations.
+#
+# Derivation/validation age range: 5-18 years.
+# Applicable across normal and extreme BMI ranges in the study.
+#
+# Published Z-score equations:
+# Girls:
+#   Z = [ln(VO2max) + 2.826 - 1.863*ln(height)
+#        - 0.285*ln(BMI)] / 0.146
+# Boys:
+#   Z = [ln(VO2max) + 4.448 - 2.305*ln(height)
+#        - 0.139*ln(BMI)] / 0.142
+#
+# pred_gavotto2023() returns the expected reference value at Z = 0.
+# zscore_gavotto2023() returns the patient measured VO2max Z-score.
+# Percent predicted is intentionally not used for this model.
+# Inputs: height in cm, weight in kg, VO2 in ml/min.
+# ------------------------------------------------------------
+pred_gavotto2023 <- function(sex, weight, height) {
+  sex <- normalize_sex(sex)
+
+  if (!is.finite(weight) || weight <= 0 || !is.finite(height) || height <= 0) {
+    stop("Weight and height must be positive finite values.")
+  }
+
+  bmi <- weight / ((height / 100)^2)
+
+  if (sex == "Male") {
+    exp(-4.448 + 2.305 * log(height) + 0.139 * log(bmi))
+  } else {
+    exp(-2.826 + 1.863 * log(height) + 0.285 * log(bmi))
+  }
+}
+
+zscore_gavotto2023 <- function(
+  sex,
+  weight,
+  height,
+  peak_vo2_ml_min
+) {
+  sex <- normalize_sex(sex)
+
+  if (
+    !is.finite(weight) || weight <= 0 ||
+    !is.finite(height) || height <= 0 ||
+    !is.finite(peak_vo2_ml_min) || peak_vo2_ml_min <= 0
+  ) {
+    stop("Weight, height, and measured peak VO2 must be positive finite values.")
+  }
+
+  bmi <- weight / ((height / 100)^2)
+
+  if (sex == "Male") {
+    (
+      log(peak_vo2_ml_min) + 4.448 -
+      2.305 * log(height) -
+      0.139 * log(bmi)
+    ) / 0.142
+  } else {
+    (
+      log(peak_vo2_ml_min) + 2.826 -
+      1.863 * log(height) -
+      0.285 * log(bmi)
+    ) / 0.146
+  }
+}
+
+# Backward-compatible aliases retained for code written against version 2.3.
+pred_gavotto_amedro2023 <- pred_gavotto2023
+zscore_gavotto_amedro2023 <- zscore_gavotto2023
+
+# ------------------------------------------------------------
+# Burstein 2021 - pediatric ramp cycle ergometry
+# Normative values for CPET using ramp cycle ergometry in children
+# and adolescents (J Pediatr 2021;229:61-69).
+#
+# Derivation age range: 6-18 years.
+# BMI was restricted to the 5th-95th percentiles in the study.
+# Race coding in the published model:
+#   White: black = 0, other = 0
+#   Black: black = 1, other = 0
+#   Other: black = 0, other = 1
+#
+# Output: predicted peak VO2 in ml/min.
+# ------------------------------------------------------------
+pred_burstein2021 <- function(sex, age, weight, height, race) {
+  sex <- normalize_sex(sex)
+  race <- normalize_race(race)
+
+  if (
+    !is.finite(age) || age <= 0 ||
+    !is.finite(weight) || weight <= 0 ||
+    !is.finite(height) || height <= 0
+  ) {
+    stop("Age, weight, and height must be positive finite values.")
+  }
+
+  bmi <- weight / ((height / 100)^2)
+  black <- as.numeric(race == "Black")
+  other <- as.numeric(race == "Other")
+
+  if (sex == "Male") {
+    663.4761 -
+      109.0507 * age^2 +
+      25.73226 * age^3 -
+      6.791189 * age^3 * log(age) +
+      96.15952 * bmi -
+      187.1794 * black -
+      94.15266 * other
+  } else {
+    -738.0738 +
+      43.88493 * age^2 -
+      13.26705 * age^2 * log(age) +
+      45.71032 * bmi -
+      200.6486 * black -
+      74.13314 * other
+  }
+}
+
+
 # ============================================================
 # Generic wrapper: predicted + percent predicted
 # ============================================================
@@ -369,40 +521,51 @@ calc_pred_and_percent <- function(
   weight,
   height,
   peak_vo2_ml_min,
-  test_mode = "Treadmill"
+  test_mode = "Treadmill",
+  race = NA_character_
 ) {
   equation <- tolower(trimws(equation))
 
   pred <- switch(
     equation,
-    "cooper_weight"      = pred_cooper_weight(sex, weight),
-    "cooper_height"      = pred_cooper_height(sex, height),
-    "hansen2001"         = pred_hansen2001(sex, age, weight, height),
+    "cooper_weight" = pred_cooper_weight(sex, weight),
+    "cooper_height" = pred_cooper_height(sex, height),
+    "gavotto2023" = pred_gavotto2023(
+      sex, weight, height
+    ),
+    "gavotto_amedro2023" = pred_gavotto2023(
+      sex, weight, height
+    ),
+    "burstein2021" = pred_burstein2021(
+      sex, age, weight, height, race
+    ),
+    "hansen2001" = pred_hansen2001(sex, age, weight, height),
     "wasserman1999_simplified" = pred_wasserman1999_simplified(
       sex, age, weight
     ),
-    "friend2017_myers"   = pred_friend2017_myers(sex, age, weight),
+    "friend2017_myers" = pred_friend2017_myers(sex, age, weight),
     "friend2018_desouza" = pred_friend2018_desouza(
       sex, age, weight, height, test_mode
     ),
-    "blackie1989"        = pred_blackie1989(
+    "blackie1989" = pred_blackie1989(
       sex, age, weight, height
     ),
-    "jones1985"          = pred_jones1985(
+    "jones1985" = pred_jones1985(
       sex, age, height
     ),
-    "koch2009_pistea"    = pred_koch2009_pistea(
+    "koch2009_pistea" = pred_koch2009_pistea(
       sex, age, weight, height
     ),
-    "hakola2011"         = pred_hakola2011(
+    "hakola2011" = pred_hakola2011(
       sex, age
     ),
     stop(
       paste(
         "Unknown equation. Use:",
-        "cooper_weight, cooper_height, hansen2001,",
-        "wasserman1999_simplified, friend2017_myers,",
-        "friend2018_desouza, blackie1989,",
+        "cooper_weight, cooper_height, gavotto2023,",
+        "gavotto_amedro2023 (legacy alias),",
+        "burstein2021, hansen2001, wasserman1999_simplified,",
+        "friend2017_myers, friend2018_desouza, blackie1989,",
         "jones1985, koch2009_pistea, hakola2011"
       )
     )
@@ -412,12 +575,31 @@ calc_pred_and_percent <- function(
     stop("Predicted VO2 is non-positive/invalid (check inputs/range).")
   }
 
-  perc <- (peak_vo2_ml_min / pred) * 100
+  is_gavotto <- equation %in% c("gavotto2023", "gavotto_amedro2023")
+  perc <- if (is_gavotto) {
+    NA_real_
+  } else {
+    (peak_vo2_ml_min / pred) * 100
+  }
 
-  list(
+  result <- list(
     pred_ml_min = pred,
-    percent_pred = perc
+    percent_pred = perc,
+    reference_type = if (is_gavotto) "Expected VO2 at Z = 0" else "Predicted VO2"
   )
+
+  if (is_gavotto) {
+    result$z_score <- zscore_gavotto2023(
+      sex = sex,
+      weight = weight,
+      height = height,
+      peak_vo2_ml_min = peak_vo2_ml_min
+    )
+    result$impaired_aerobic_fitness <- is.finite(result$z_score) &&
+      result$z_score < -2
+  }
+
+  result
 }
 
 
@@ -442,7 +624,8 @@ add_pred_vo2_columns <- function(
   height_col    = "height",
   weight_col    = "weight",
   test_mode_col = "test_mode",
-  peak_vo2_col  = "Peak_VO2_ml_min"
+  peak_vo2_col  = "Peak_VO2_ml_min",
+  race_col      = "race"
 ) {
   DF <- as.data.frame(DF)
 
@@ -454,6 +637,17 @@ add_pred_vo2_columns <- function(
     normalize_sex,
     character(1)
   )
+
+  race_norm <- if (race_col %in% names(DF)) {
+    vapply(
+      DF[[race_col]],
+      normalize_race,
+      character(1),
+      allow_missing = TRUE
+    )
+  } else {
+    rep(NA_character_, nrow(DF))
+  }
 
   test_mode_vec <- if (test_mode_col %in% names(DF)) {
     DF[[test_mode_col]]
@@ -484,6 +678,40 @@ add_pred_vo2_columns <- function(
     pred_cooper_height,
     sex_norm,
     height
+  )
+
+  DF$expected_VO2_gavotto2023_z0 <- mapply(
+    function(sex_i, weight_i, height_i) {
+      safe_prediction(
+        pred_gavotto2023(sex_i, weight_i, height_i)
+      )
+    },
+    sex_norm,
+    weight,
+    height
+  )
+
+  # Legacy alias retained for compatibility with earlier versions.
+  DF$pred_VO2_gavotto_amedro2023 <- DF$expected_VO2_gavotto2023_z0
+
+  DF$pred_VO2_burstein2021 <- mapply(
+    function(sex_i, age_i, weight_i, height_i, race_i) {
+      if (is.na(race_i)) return(NA_real_)
+      safe_prediction(
+        pred_burstein2021(
+          sex = sex_i,
+          age = age_i,
+          weight = weight_i,
+          height = height_i,
+          race = race_i
+        )
+      )
+    },
+    sex_norm,
+    age,
+    weight,
+    height,
+    race_norm
   )
 
   DF$pred_VO2_hansen2001 <- mapply(
@@ -589,7 +817,7 @@ add_pred_vo2_columns <- function(
     height
   )
 
-  # Automatic equation-selection logic:
+  # Automatic equation-selection logic is intentionally unchanged:
   # age <18  -> Cooper 1984 height-based
   # age >=18 -> FRIEND 2018 De Souza
   DF$pred_VO2 <- ifelse(
@@ -605,14 +833,39 @@ add_pred_vo2_columns <- function(
   )
 
   if (peak_vo2_col %in% names(DF)) {
-    DF$perc_pred_VO2 <- (
-      as.numeric(DF[[peak_vo2_col]]) / DF$pred_VO2
-    ) * 100
+    measured_vo2 <- as.numeric(DF[[peak_vo2_col]])
+
+    DF$perc_pred_VO2 <- (measured_vo2 / DF$pred_VO2) * 100
+
+    DF$z_VO2_gavotto2023 <- mapply(
+      function(sex_i, weight_i, height_i, measured_i) {
+        safe_prediction(
+          zscore_gavotto2023(
+            sex = sex_i,
+            weight = weight_i,
+            height = height_i,
+            peak_vo2_ml_min = measured_i
+          )
+        )
+      },
+      sex_norm,
+      weight,
+      height,
+      measured_vo2
+    )
+
+    DF$gavotto2023_impaired_aerobic_fitness <- ifelse(
+      is.finite(DF$z_VO2_gavotto2023),
+      DF$z_VO2_gavotto2023 < -2,
+      NA
+    )
+
+    # Legacy alias retained for compatibility with earlier versions.
+    DF$z_VO2_gavotto_amedro2023 <- DF$z_VO2_gavotto2023
   }
 
   DF
 }
-
 
 # ============================================================
 # All-equation single-patient calculator
@@ -631,10 +884,12 @@ calculate_all_vo2_predictions <- function(
   height,
   weight,
   peak_vo2_ml_min,
-  test_mode = "Treadmill"
+  test_mode = "Treadmill",
+  race = NA_character_
 ) {
   sex <- normalize_sex(sex)
   test_mode <- normalize_test_mode(test_mode)
+  race_norm <- normalize_race(race, allow_missing = TRUE)
 
   predictions <- c(
     "Cooper 1984 weight-based" = safe_prediction(
@@ -643,6 +898,16 @@ calculate_all_vo2_predictions <- function(
     "Cooper 1984 height-based" = safe_prediction(
       pred_cooper_height(sex, height)
     ),
+    "Gavotto 2023 Z-score" = safe_prediction(
+      pred_gavotto2023(sex, weight, height)
+    ),
+    "Burstein 2021" = if (is.na(race_norm)) {
+      NA_real_
+    } else {
+      safe_prediction(
+        pred_burstein2021(sex, age, weight, height, race_norm)
+      )
+    },
     "Hansen/Wasserman 2001" = safe_prediction(
       pred_hansen2001(sex, age, weight, height)
     ),
@@ -669,9 +934,22 @@ calculate_all_vo2_predictions <- function(
     )
   )
 
+  z_scores <- rep(NA_real_, length(predictions))
+  names(z_scores) <- names(predictions)
+  z_scores["Gavotto 2023 Z-score"] <- safe_prediction(
+    zscore_gavotto2023(
+      sex = sex,
+      weight = weight,
+      height = height,
+      peak_vo2_ml_min = peak_vo2_ml_min
+    )
+  )
+
   age_appropriate <- c(
     age < 18,
     age < 18,
+    age >= 5 && age <= 18,
+    age >= 6 && age <= 18,
     age >= 18,
     if (sex == "Male") age >= 34 && age <= 74 else age >= 29 && age <= 73,
     age >= 18,
@@ -685,6 +963,8 @@ calculate_all_vo2_predictions <- function(
   mode_appropriate <- c(
     TRUE,
     TRUE,
+    test_mode == "Cycle",
+    test_mode == "Cycle",
     TRUE,
     test_mode == "Cycle",
     TRUE,
@@ -698,6 +978,8 @@ calculate_all_vo2_predictions <- function(
   age_range <- c(
     "<18 years",
     "<18 years",
+    "5-18 years",
+    "6-18 years; BMI 5th-95th percentile in derivation cohort",
     "Adults; age 30 substituted when younger than 30",
     if (sex == "Male") "34-74 years" else "29-73 years",
     ">=18 years",
@@ -708,37 +990,85 @@ calculate_all_vo2_predictions <- function(
     "57-78 years"
   )
 
+  input_requirements_met <- rep(TRUE, length(predictions))
+  input_requirements_met[names(predictions) == "Burstein 2021"] <-
+    !is.na(race_norm)
+
+  is_gavotto <- names(predictions) == "Gavotto 2023 Z-score"
+
+  percent_predicted <- ifelse(
+    is.finite(predictions) & predictions > 0 & !is_gavotto,
+    peak_vo2_ml_min / predictions * 100,
+    NA_real_
+  )
+
+  impaired_aerobic_fitness <- rep(NA, length(predictions))
+  impaired_aerobic_fitness[is_gavotto & is.finite(z_scores)] <-
+    z_scores[is_gavotto & is.finite(z_scores)] < -2
+
   results <- data.frame(
     Equation = names(predictions),
     Predicted_VO2_ml_min = unname(predictions),
-    Percent_predicted = ifelse(
-      is.finite(predictions) & predictions > 0,
-      peak_vo2_ml_min / predictions * 100,
-      NA_real_
+    Reference_type = ifelse(
+      is_gavotto,
+      "Expected VO2 at Z = 0",
+      "Predicted VO2"
+    ),
+    Percent_predicted = percent_predicted,
+    Z_score = unname(z_scores),
+    Impaired_aerobic_fitness = impaired_aerobic_fitness,
+    Interpretation_metric = ifelse(
+      is_gavotto,
+      "Z-score; impaired if Z < -2",
+      "Percent predicted"
     ),
     Age_appropriate = age_appropriate,
     Mode_appropriate = mode_appropriate,
+    Input_requirements_met = input_requirements_met,
     Age_range = age_range,
     stringsAsFactors = FALSE,
     check.names = FALSE
   )
 
   results$Overall_applicable <-
-    results$Age_appropriate & results$Mode_appropriate &
-    is.finite(results$Predicted_VO2_ml_min)
+    results$Age_appropriate &
+    results$Mode_appropriate &
+    results$Input_requirements_met &
+    is.finite(results$Predicted_VO2_ml_min) &
+    results$Predicted_VO2_ml_min > 0
 
   results$Status <- ifelse(
-    !is.finite(results$Predicted_VO2_ml_min),
-    "Not calculable for entered age",
+    !results$Input_requirements_met,
+    "Race required for Burstein 2021 (White/Black/Other)",
     ifelse(
-      results$Age_appropriate,
+      !is.finite(results$Predicted_VO2_ml_min),
+      "Not calculable with entered inputs",
       ifelse(
-        results$Mode_appropriate,
-        "Age appropriate",
-        "Age appropriate; mode differs"
-      ),
-      "Outside derivation age range; extrapolated"
+        results$Predicted_VO2_ml_min <= 0,
+        "Invalid non-positive prediction",
+        ifelse(
+          results$Age_appropriate,
+          ifelse(
+            results$Mode_appropriate,
+            "Age appropriate",
+            "Age appropriate; mode differs"
+          ),
+          "Outside derivation age range; extrapolated"
+        )
+      )
     )
+  )
+
+  gavotto_ok <- results$Equation == "Gavotto 2023 Z-score" &
+    results$Age_appropriate &
+    results$Mode_appropriate &
+    results$Input_requirements_met &
+    is.finite(results$Z_score)
+
+  results$Status[gavotto_ok] <- ifelse(
+    results$Impaired_aerobic_fitness[gavotto_ok],
+    "Age appropriate; Z < -2 indicates impaired aerobic fitness",
+    "Age appropriate; interpret using Z-score (impaired if Z < -2)"
   )
 
   results
@@ -752,7 +1082,9 @@ plot_all_vo2_predictions <- function(
   patient_height_cm,
   patient_weight_kg,
   test_mode,
-  main = NULL
+  main = NULL,
+  robust_axis = TRUE,
+  axis_upper = NULL
 ) {
   keep <- is.finite(results$Predicted_VO2_ml_min)
 
@@ -773,6 +1105,41 @@ plot_all_vo2_predictions <- function(
     stop("No finite predicted VO2 values are available to plot.")
   }
 
+  if (!is.finite(measured_vo2_ml_min) || measured_vo2_ml_min <= 0) {
+    stop("Measured peak VO2 must be a positive finite value.")
+  }
+
+  # Plausibility checks do not block unusual but potentially real patients.
+  # They are intended to catch unit errors and missing leading digits.
+  if (
+    is.finite(patient_age) && patient_age >= 6 &&
+    is.finite(patient_height_cm) && patient_height_cm < 90
+  ) {
+    warning(
+      sprintf(
+        paste0(
+          "Height %.1f cm is unusually low for age %.1f years. ",
+          "Check the units or a missing leading digit."
+        ),
+        patient_height_cm,
+        patient_age
+      )
+    )
+  }
+
+  patient_bmi <- patient_weight_kg / ((patient_height_cm / 100)^2)
+  if (is.finite(patient_bmi) && (patient_bmi < 8 || patient_bmi > 60)) {
+    warning(
+      sprintf(
+        paste0(
+          "Calculated BMI is %.1f kg/m^2, which is outside the usual ",
+          "derivation range for these equations. Check height and weight."
+        ),
+        patient_bmi
+      )
+    )
+  }
+
   if (is.null(main)) {
     main <- sprintf(
       paste0(
@@ -788,41 +1155,80 @@ plot_all_vo2_predictions <- function(
     )
   }
 
-  # Keep the equations in the calculator's intended order, but plot from
-  # bottom to top so the first equation appears at the top of the figure.
+  # Keep the calculator order, but plot from bottom to top so the first
+  # equation appears at the top of the figure.
   plot_df$plot_y <- rev(seq_len(nrow(plot_df)))
 
   age_ok <- plot_df$Age_appropriate
   mode_ok <- plot_df$Mode_appropriate
 
-  # Age appropriateness controls red intensity, as requested.
-  point_colors <- ifelse(
-    age_ok,
-    "#C00000",
-    "#F3B3B3"
-  )
+  point_colors <- ifelse(age_ok, "#C00000", "#F3B3B3")
+  point_pch <- ifelse(!age_ok, 1, ifelse(mode_ok, 19, 17))
 
-  # Filled circles = age and mode appropriate.
-  # Filled triangles = age appropriate but test mode differs.
-  # Open circles = outside derivation age range.
-  point_pch <- ifelse(
-    !age_ok,
-    1,
-    ifelse(mode_ok, 19, 17)
-  )
+  prediction_values <- plot_df$Predicted_VO2_ml_min
+  positive_predictions <- prediction_values[
+    is.finite(prediction_values) & prediction_values > 0
+  ]
 
-  all_values <- c(measured_vo2_ml_min, plot_df$Predicted_VO2_ml_min)
-  x_range <- range(all_values, finite = TRUE)
-  x_span <- diff(x_range)
-  if (!is.finite(x_span) || x_span == 0) x_span <- max(x_range[2] * 0.20, 500)
+  # VO2 cannot be negative, so the displayed axis always begins at zero.
+  # A robust upper boundary prevents one extreme equation from compressing
+  # all of the clinically relevant values. Off-scale values are retained in
+  # labels and shown with arrows at the plot boundary.
+  x_min <- 0
 
-  # Extra margin on both sides inside the plotting region for value
-  # labels: predictions below measured VO2 get their label drawn to the
-  # left (pos = 2), predictions at/above get theirs drawn to the right
-  # (pos = 4), so both edges need room reserved for label text.
-  x_limits <- c(
-    max(0, x_range[1] - 0.28 * x_span),
-    x_range[2] + 0.33 * x_span
+  if (!is.null(axis_upper)) {
+    if (!is.finite(axis_upper) || axis_upper <= measured_vo2_ml_min) {
+      stop("axis_upper must be finite and greater than measured VO2.")
+    }
+    x_max <- axis_upper
+  } else if (!robust_axis || length(positive_predictions) < 4) {
+    x_max <- max(c(measured_vo2_ml_min, positive_predictions), na.rm = TRUE)
+    x_max <- x_max * 1.08
+  } else {
+    quartiles <- as.numeric(
+      stats::quantile(
+        positive_predictions,
+        probs = c(0.25, 0.75),
+        na.rm = TRUE,
+        names = FALSE,
+        type = 7
+      )
+    )
+    prediction_iqr <- quartiles[2] - quartiles[1]
+
+    robust_upper <- if (is.finite(prediction_iqr) && prediction_iqr > 0) {
+      quartiles[2] + 1.5 * prediction_iqr
+    } else {
+      max(positive_predictions, na.rm = TRUE)
+    }
+
+    minimum_useful_upper <- max(
+      measured_vo2_ml_min * 1.35,
+      stats::median(positive_predictions, na.rm = TRUE) * 1.35,
+      500
+    )
+
+    x_max <- max(robust_upper, minimum_useful_upper)
+    x_max <- min(
+      x_max,
+      max(c(measured_vo2_ml_min, positive_predictions), na.rm = TRUE)
+    )
+    x_max <- max(x_max, measured_vo2_ml_min * 1.15, 500)
+    x_max <- x_max * 1.05
+  }
+
+  if (!is.finite(x_max) || x_max <= x_min) {
+    x_max <- max(measured_vo2_ml_min * 1.5, 500)
+  }
+
+  x_span <- x_max - x_min
+  boundary_pad <- 0.012 * x_span
+
+  plot_df$off_left <- plot_df$Predicted_VO2_ml_min < x_min
+  plot_df$off_right <- plot_df$Predicted_VO2_ml_min > x_max
+  plot_df$display_x <- pmin(
+    pmax(plot_df$Predicted_VO2_ml_min, x_min),
+    x_max
   )
 
   old_par <- par(no.readonly = TRUE)
@@ -833,15 +1239,9 @@ plot_all_vo2_predictions <- function(
     yaxs = "i"
   )
 
-  # x_limits (computed above) already reserves extra right-side margin
-  # for the value labels; use it directly instead of recomputing a
-  # symmetric buffer that doesn't account for label width.
-  x_min <- x_limits[1]
-  x_max <- x_limits[2]
-
   plot(
-    xlim = c(x_min, x_max),
     NA,
+    xlim = c(x_min, x_max),
     ylim = c(0.45, nrow(plot_df) + 0.75),
     xlab = "Peak VO2 (ml/min)",
     ylab = "",
@@ -851,14 +1251,7 @@ plot_all_vo2_predictions <- function(
     las = 1
   )
 
-  # Light row guides improve comparison without dominating the figure.
-  abline(
-    h = plot_df$plot_y,
-    col = "grey92",
-    lwd = 1
-  )
-
-  # Measured VO2 is the common clinical reference, not another category.
+  abline(h = plot_df$plot_y, col = "grey92", lwd = 1)
   abline(
     v = measured_vo2_ml_min,
     col = "black",
@@ -866,18 +1259,19 @@ plot_all_vo2_predictions <- function(
     lwd = 1.4
   )
 
-  # Short segments show the direction and magnitude of each difference.
+  # Segments stop at the visible plotting boundary rather than extending
+  # to an extreme or physiologically invalid value.
   segments(
     x0 = measured_vo2_ml_min,
     y0 = plot_df$plot_y,
-    x1 = plot_df$Predicted_VO2_ml_min,
+    x1 = plot_df$display_x,
     y1 = plot_df$plot_y,
     col = ifelse(age_ok, "#D9A0A0", "#F1DADA"),
     lwd = 2
   )
 
   points(
-    plot_df$Predicted_VO2_ml_min,
+    plot_df$display_x,
     plot_df$plot_y,
     pch = point_pch,
     cex = ifelse(age_ok, 1.35, 1.20),
@@ -885,7 +1279,37 @@ plot_all_vo2_predictions <- function(
     col = point_colors
   )
 
-  # A black X at the top of the measured reference line.
+  # Boundary arrows show predictions that are outside the displayed range.
+  arrow_length <- 0.035 * x_span
+
+  if (any(plot_df$off_left)) {
+    arrows(
+      x0 = x_min + arrow_length,
+      y0 = plot_df$plot_y[plot_df$off_left],
+      x1 = x_min + boundary_pad,
+      y1 = plot_df$plot_y[plot_df$off_left],
+      length = 0.08,
+      angle = 25,
+      code = 2,
+      col = point_colors[plot_df$off_left],
+      lwd = 1.4
+    )
+  }
+
+  if (any(plot_df$off_right)) {
+    arrows(
+      x0 = x_max - arrow_length,
+      y0 = plot_df$plot_y[plot_df$off_right],
+      x1 = x_max - boundary_pad,
+      y1 = plot_df$plot_y[plot_df$off_right],
+      length = 0.08,
+      angle = 25,
+      code = 2,
+      col = point_colors[plot_df$off_right],
+      lwd = 1.4
+    )
+  }
+
   points(
     measured_vo2_ml_min,
     nrow(plot_df) + 0.48,
@@ -895,30 +1319,21 @@ plot_all_vo2_predictions <- function(
     col = "black",
     xpd = NA
   )
-  label_gap <- max(20, 0.015 * (x_max - x_min))
-  label_x <- rep(NA_real_, nrow(results))
-  finite_labels <- is.finite(results$Predicted_VO2_ml_min)
 
-  label_x[finite_labels] <- pmin(
-    results$Predicted_VO2_ml_min[finite_labels] + label_gap,
-    measured_vo2_ml_min - label_gap
-  )
-  right_of_measured <- is.finite(results$Predicted_VO2_ml_min) &
-    results$Predicted_VO2_ml_min >= measured_vo2_ml_min
-
-  label_x[right_of_measured] <-
-    results$Predicted_VO2_ml_min[right_of_measured] + label_gap
+  measured_label_pos <- if (
+    measured_vo2_ml_min <= x_min + 0.78 * x_span
+  ) 4 else 2
 
   text(
-    adj = 0,
     measured_vo2_ml_min,
     nrow(plot_df) + 0.48,
-    labels = sprintf("  Measured: %.0f ml/min", measured_vo2_ml_min),
-    pos = 4,
+    labels = sprintf("Measured: %.0f ml/min", measured_vo2_ml_min),
+    pos = measured_label_pos,
+    offset = 0.55,
     cex = 0.82,
     font = 2,
     col = "black",
-    xpd = NA
+    xpd = FALSE
   )
 
   axis(
@@ -931,36 +1346,117 @@ plot_all_vo2_predictions <- function(
     line = -0.4
   )
 
-  # Label each point with absolute prediction and percent predicted.
+  z_suffix <- if ("Z_score" %in% names(plot_df)) {
+    ifelse(
+      is.finite(plot_df$Z_score),
+      sprintf("  |  Z %.2f", plot_df$Z_score),
+      ""
+    )
+  } else {
+    rep("", nrow(plot_df))
+  }
+
   value_labels <- ifelse(
-    is.finite(plot_df$Percent_predicted),
+    plot_df$Predicted_VO2_ml_min <= 0,
     sprintf(
-      "%.0f ml/min  |  %.0f%% predicted",
+      "%.0f ml/min  |  invalid prediction%s",
       plot_df$Predicted_VO2_ml_min,
-      plot_df$Percent_predicted
+      z_suffix
     ),
-    sprintf("%.0f ml/min", plot_df$Predicted_VO2_ml_min)
+    ifelse(
+      is.finite(plot_df$Percent_predicted),
+      paste0(
+        sprintf(
+          "%.0f ml/min  |  %.0f%% predicted",
+          plot_df$Predicted_VO2_ml_min,
+          plot_df$Percent_predicted
+        ),
+        z_suffix
+      ),
+      paste0(
+        sprintf("%.0f ml/min", plot_df$Predicted_VO2_ml_min),
+        z_suffix
+      )
+    )
   )
 
-  # Put labels away from the measured-reference line:
-  # predictions below measured VO2 are labeled on the left;
-  # predictions at or above measured VO2 are labeled on the right.
-  label_position <- ifelse(
-    plot_df$Predicted_VO2_ml_min < measured_vo2_ml_min,
-    2,
-    4
+  is_gavotto_plot <- plot_df$Equation == "Gavotto 2023 Z-score"
+  gavotto_label_ok <- is_gavotto_plot &
+    is.finite(plot_df$Predicted_VO2_ml_min) &
+    is.finite(plot_df$Z_score)
+
+  value_labels[gavotto_label_ok] <- sprintf(
+    "Expected at Z=0: %.0f ml/min  |  Patient Z %.2f",
+    plot_df$Predicted_VO2_ml_min[gavotto_label_ok],
+    plot_df$Z_score[gavotto_label_ok]
   )
 
-  text(
-    plot_df$Predicted_VO2_ml_min,
-    plot_df$plot_y,
-    labels = value_labels,
-    pos = label_position,
-    offset = 0.65,
-    cex = 0.73,
-    col = ifelse(age_ok, "#8B0000", "#C98F8F"),
-    xpd = NA
+  value_labels <- ifelse(
+    plot_df$off_left | plot_df$off_right,
+    paste0(value_labels, "  |  off scale"),
+    value_labels
   )
+
+  # Put every value label slightly below its horizontal comparison line.
+  # Labels are aligned inward near the plot boundaries so long off-scale
+  # annotations remain inside the plotting region and do not cover the line.
+  label_side <- ifelse(
+    plot_df$off_left,
+    "right",
+    ifelse(
+      plot_df$off_right,
+      "left",
+      ifelse(
+        plot_df$display_x > x_min + 0.72 * x_span,
+        "left",
+        "right"
+      )
+    )
+  )
+
+  label_gap_x <- max(12, 0.010 * x_span)
+  label_drop_y <- 0.16
+  label_y <- plot_df$plot_y - label_drop_y
+
+  label_anchor_x <- ifelse(
+    label_side == "right",
+    plot_df$display_x + label_gap_x,
+    plot_df$display_x - label_gap_x
+  )
+
+  # Keep off-scale labels comfortably inside the border.
+  label_anchor_x[plot_df$off_left] <-
+    x_min + max(2 * boundary_pad, label_gap_x)
+  label_anchor_x[plot_df$off_right] <-
+    x_max - max(2 * boundary_pad, label_gap_x)
+
+  right_labels <- label_side == "right"
+  left_labels <- label_side == "left"
+  label_colors <- ifelse(age_ok, "#8B0000", "#C98F8F")
+
+  if (any(right_labels)) {
+    text(
+      x = label_anchor_x[right_labels],
+      y = label_y[right_labels],
+      labels = value_labels[right_labels],
+      adj = c(0, 0.5),
+      cex = 0.73,
+      col = label_colors[right_labels],
+      xpd = FALSE
+    )
+  }
+
+  if (any(left_labels)) {
+    text(
+      x = label_anchor_x[left_labels],
+      y = label_y[left_labels],
+      labels = value_labels[left_labels],
+      adj = c(1, 0.5),
+      cex = 0.73,
+      col = label_colors[left_labels],
+      xpd = FALSE
+    )
+  }
 
   legend(
     bg = "white",
@@ -982,7 +1478,10 @@ plot_all_vo2_predictions <- function(
   )
 
   mtext(
-    "Red intensity indicates age applicability; horizontal distance from the dotted line shows disagreement with measured VO2.",
+    paste0(
+      "The x-axis uses a robust range. Boundary arrows identify off-scale ",
+      "predictions; labels retain their actual values."
+    ),
     side = 1,
     line = 3.7,
     cex = 0.68,
@@ -1004,6 +1503,13 @@ print_vo2_prediction_results <- function(results, measured_vo2_ml_min) {
     round(display$Percent_predicted, 1),
     NA_real_
   )
+  if ("Z_score" %in% names(display)) {
+    display$Z_score <- ifelse(
+      is.finite(display$Z_score),
+      round(display$Z_score, 2),
+      NA_real_
+    )
+  }
 
   cat("\nMEASURED PEAK VO2\n")
   cat("-----------------\n")
@@ -1015,7 +1521,11 @@ print_vo2_prediction_results <- function(results, measured_vo2_ml_min) {
     display[, c(
       "Equation",
       "Predicted_VO2_ml_min",
+      "Reference_type",
       "Percent_predicted",
+      "Z_score",
+      "Impaired_aerobic_fitness",
+      "Interpretation_metric",
       "Age_appropriate",
       "Mode_appropriate",
       "Status",
@@ -1052,11 +1562,19 @@ as_nice_vo2_tibble <- function(results_df) {
     as.numeric(display$Percent_predicted),
     1
   )
+  display$Z_score <- round(
+    as.numeric(display$Z_score),
+    2
+  )
 
   display <- display[, c(
     "Equation",
     "Predicted_VO2_ml_min",
+    "Reference_type",
     "Percent_predicted",
+    "Z_score",
+    "Impaired_aerobic_fitness",
+    "Interpretation_metric",
     "Age_appropriate",
     "Mode_appropriate",
     "Overall_applicable",
@@ -1066,8 +1584,12 @@ as_nice_vo2_tibble <- function(results_df) {
 
   names(display) <- c(
     "Equation",
-    "Predicted VO2 (ml/min)",
+    "Reference VO2 (ml/min)",
+    "Reference type",
     "Percent predicted",
+    "Z-score (when available)",
+    "Impaired aerobic fitness",
+    "Interpretation metric",
     "Age appropriate",
     "Mode appropriate",
     "Overall appropriate",
@@ -1084,48 +1606,99 @@ as_nice_vo2_tibble <- function(results_df) {
 
 
 # ============================================================
-# Interactive calculator: runs when the file is sourced
-# interactively in R/RStudio
+# Interactive calculator and repeat-last-input helpers
 # ============================================================
 
-if (interactive()) {
-
-  cat("\nAll-Equation Predicted VO2 Calculator\n")
-  cat("====================================\n")
-  cat("Enter the patient/test information once.\n")
-  cat("The program will calculate every available equation,\n")
-  cat("percent predicted, age applicability, and a comparison plot.\n\n")
-
-  sex <- normalize_sex(
-    readline("Sex used by the reference equations (Male/Female or M/F): ")
+read_vo2_inputs_interactive <- function() {
+  list(
+    sex = normalize_sex(
+      readline("Sex used by the reference equations (Male/Female or M/F): ")
+    ),
+    age = read_num("Age (years): "),
+    height_cm = read_num("Height (cm): "),
+    weight_kg = read_num("Weight (kg): "),
+    race = normalize_race(
+      readline(
+        "Race for Burstein 2021 (White/Black/Other; blank omits equation): "
+      ),
+      allow_missing = TRUE
+    ),
+    test_mode = normalize_test_mode(
+      readline("Test mode (Treadmill/Cycle) [default Treadmill]: ")
+    ),
+    measured_peak_vo2_ml_min = read_num("Measured peak VO2 (ml/min): ")
   )
-  age <- read_num("Age (years): ")
-  height <- read_num("Height (cm): ")
-  weight <- read_num("Weight (kg): ")
-  test_mode <- normalize_test_mode(
-    readline("Test mode (Treadmill/Cycle) [default Treadmill]: ")
+}
+
+validate_vo2_input_list <- function(inputs) {
+  required <- c(
+    "sex",
+    "age",
+    "height_cm",
+    "weight_kg",
+    "race",
+    "test_mode",
+    "measured_peak_vo2_ml_min"
   )
-  peak_vo2 <- read_num("Measured peak VO2 (ml/min): ")
+
+  missing <- setdiff(required, names(inputs))
+  if (length(missing) > 0) {
+    stop(
+      "Input list is missing: ",
+      paste(missing, collapse = ", ")
+    )
+  }
+
+  inputs$sex <- normalize_sex(inputs$sex)
+  inputs$test_mode <- normalize_test_mode(inputs$test_mode)
+  inputs$race <- normalize_race(inputs$race, allow_missing = TRUE)
+
+  numeric_names <- c(
+    "age",
+    "height_cm",
+    "weight_kg",
+    "measured_peak_vo2_ml_min"
+  )
+
+  for (nm in numeric_names) {
+    inputs[[nm]] <- suppressWarnings(as.numeric(inputs[[nm]]))
+    if (length(inputs[[nm]]) != 1 || !is.finite(inputs[[nm]])) {
+      stop(nm, " must be one finite numeric value.")
+    }
+  }
+
+  inputs
+}
+
+run_vo2_from_inputs <- function(
+  inputs,
+  robust_axis = TRUE,
+  axis_upper = NULL,
+  show_plot = TRUE
+) {
+  inputs <- validate_vo2_input_list(inputs)
 
   all_vo2_results <- calculate_all_vo2_predictions(
-    sex = sex,
-    age = age,
-    height = height,
-    weight = weight,
-    peak_vo2_ml_min = peak_vo2,
-    test_mode = test_mode
+    sex = inputs$sex,
+    age = inputs$age,
+    height = inputs$height_cm,
+    weight = inputs$weight_kg,
+    peak_vo2_ml_min = inputs$measured_peak_vo2_ml_min,
+    test_mode = inputs$test_mode,
+    race = inputs$race
   )
 
-
-  # Create and display a clean tibble-style summary.
-
-  # ----------------------------------------------------------
-  # Compact console output
-  # ----------------------------------------------------------
   console_summary <- data.frame(
     Equation = all_vo2_results$Equation,
     Pred_ml_min = round(all_vo2_results$Predicted_VO2_ml_min, 0),
     Percent_pred = round(all_vo2_results$Percent_predicted, 1),
+    Z_score = round(all_vo2_results$Z_score, 2),
+    Impaired = ifelse(
+      is.na(all_vo2_results$Impaired_aerobic_fitness),
+      "",
+      ifelse(all_vo2_results$Impaired_aerobic_fitness, "Yes", "No")
+    ),
+    Metric = all_vo2_results$Interpretation_metric,
     Age_OK = ifelse(all_vo2_results$Age_appropriate, "Yes", "No"),
     Mode_OK = ifelse(all_vo2_results$Mode_appropriate, "Yes", "No"),
     Status = all_vo2_results$Status,
@@ -1133,7 +1706,6 @@ if (interactive()) {
     check.names = FALSE
   )
 
-  # Shorten labels only for console readability.
   console_summary$Equation <- sub(
     "Koch 2009 / SHIP \\(Pistea implementation\\)",
     "Koch 2009 / SHIP",
@@ -1144,7 +1716,7 @@ if (interactive()) {
     console_summary$Status == "Outside derivation age range; extrapolated",
     "Outside age range",
     ifelse(
-      console_summary$Status == "Not calculable for entered age",
+      grepl("^Not calculable", console_summary$Status),
       "Not calculable",
       console_summary$Status
     )
@@ -1152,7 +1724,7 @@ if (interactive()) {
 
   cat("\nMEASURED PEAK VO2\n")
   cat("-----------------\n")
-  cat(sprintf("%.1f ml/min\n", peak_vo2))
+  cat(sprintf("%.1f ml/min\n", inputs$measured_peak_vo2_ml_min))
 
   cat("\nPREDICTION SUMMARY\n")
   cat("------------------\n")
@@ -1186,7 +1758,7 @@ if (interactive()) {
     ))
   }
 
-  primary_equation <- if (age < 18) {
+  primary_equation <- if (inputs$age < 18) {
     "Cooper 1984 height-based"
   } else {
     "FRIEND 2018 De Souza"
@@ -1196,52 +1768,120 @@ if (interactive()) {
   cat("--------------------------\n")
   cat(primary_equation, "\n")
 
-  last_vo2_console_summary <- console_summary
-  last_vo2_age_reference <- age_reference
-
   last_vo2_tibble <- as_nice_vo2_tibble(all_vo2_results)
-
-
-  if (exists("last_vo2_tibble")) {
-    last_vo2_tibble_compact <- if (
-      requireNamespace("tibble", quietly = TRUE)
-    ) {
-      tibble::as_tibble(console_summary)
-    } else {
-      console_summary
-    }
+  last_vo2_tibble_compact <- if (
+    requireNamespace("tibble", quietly = TRUE)
+  ) {
+    tibble::as_tibble(console_summary)
+  } else {
+    console_summary
   }
 
-  plot_all_vo2_predictions(
-    results = all_vo2_results,
-    measured_vo2_ml_min = peak_vo2,
-    patient_age = age,
-    patient_sex = sex,
-    patient_height_cm = height,
-    patient_weight_kg = weight,
-    test_mode = test_mode
-  )
+  if (isTRUE(show_plot)) {
+    plot_all_vo2_predictions(
+      results = all_vo2_results,
+      measured_vo2_ml_min = inputs$measured_peak_vo2_ml_min,
+      patient_age = inputs$age,
+      patient_sex = inputs$sex,
+      patient_height_cm = inputs$height_cm,
+      patient_weight_kg = inputs$weight_kg,
+      test_mode = inputs$test_mode,
+      robust_axis = robust_axis,
+      axis_upper = axis_upper
+    )
+  }
 
-  # Store the last inputs and results in the global environment for reuse.
-  last_vo2_inputs <- list(
-    sex = sex,
-    age = age,
-    height_cm = height,
-    weight_kg = weight,
-    test_mode = test_mode,
-    measured_peak_vo2_ml_min = peak_vo2
-  )
-
-  assign("last_vo2_inputs", last_vo2_inputs, envir = .GlobalEnv)
+  assign("last_vo2_inputs", inputs, envir = .GlobalEnv)
   assign("last_vo2_results", all_vo2_results, envir = .GlobalEnv)
   assign("last_vo2_tibble", last_vo2_tibble, envir = .GlobalEnv)
   assign("last_vo2_console_summary", console_summary, envir = .GlobalEnv)
   assign("last_vo2_age_reference", age_reference, envir = .GlobalEnv)
-  if (exists("last_vo2_tibble_compact")) {
-    assign("last_vo2_tibble_compact", last_vo2_tibble_compact, envir = .GlobalEnv)
+  assign(
+    "last_vo2_tibble_compact",
+    last_vo2_tibble_compact,
+    envir = .GlobalEnv
+  )
+
+  cat("\nResults are available as: last_vo2_results\n")
+  cat("Formatted tibble:         last_vo2_tibble\n")
+  cat("Saved inputs:             last_vo2_inputs\n")
+  cat("Repeat the same case:     rerun_last_vo2()\n\n")
+
+  invisible(all_vo2_results)
+}
+
+rerun_last_vo2 <- function(
+  robust_axis = TRUE,
+  axis_upper = NULL,
+  show_plot = TRUE
+) {
+  if (!exists("last_vo2_inputs", envir = .GlobalEnv, inherits = FALSE)) {
+    stop(
+      "No prior inputs are stored. Run the interactive calculator once first."
+    )
   }
 
-  cat("Results are also available as: last_vo2_results\n")
-  cat("Formatted tibble is available as: last_vo2_tibble\n")
-  cat("Inputs are also available as:  last_vo2_inputs\n\n")
+  run_vo2_from_inputs(
+    inputs = get("last_vo2_inputs", envir = .GlobalEnv),
+    robust_axis = robust_axis,
+    axis_upper = axis_upper,
+    show_plot = show_plot
+  )
+}
+
+
+# ============================================================
+# Interactive session
+# ============================================================
+
+if (interactive()) {
+
+  cat("\nAll-Equation Predicted VO2 Calculator\n")
+  cat("====================================\n")
+  cat("Enter patient/test information once.\n")
+  cat("Afterward, press Enter to rerun the same case,\n")
+  cat("type N for a new case, or type Q to finish.\n\n")
+
+  use_saved <- FALSE
+
+  if (exists("last_vo2_inputs", envir = .GlobalEnv, inherits = FALSE)) {
+    choice <- tolower(trimws(readline(
+      paste0(
+        "Previous inputs are available. Press Enter to reuse them, ",
+        "or type N for new inputs: "
+      )
+    )))
+    use_saved <- choice %in% c("", "r", "repeat", "same", "y", "yes")
+  }
+
+  if (use_saved) {
+    current_inputs <- get("last_vo2_inputs", envir = .GlobalEnv)
+  } else {
+    current_inputs <- read_vo2_inputs_interactive()
+  }
+
+  repeat {
+    run_vo2_from_inputs(current_inputs)
+
+    action <- tolower(trimws(readline(
+      paste0(
+        "Press Enter to run again with the same inputs, ",
+        "N for new inputs, or Q to finish: "
+      )
+    )))
+
+    if (action %in% c("q", "quit", "exit")) {
+      break
+    }
+
+    if (action %in% c("n", "new")) {
+      cat("\nEnter the new patient/test information.\n\n")
+      current_inputs <- read_vo2_inputs_interactive()
+    } else {
+      current_inputs <- get("last_vo2_inputs", envir = .GlobalEnv)
+    }
+  }
+
+  cat("\nCalculator finished. Run rerun_last_vo2() at any time\n")
+  cat("to repeat the most recently entered case.\n\n")
 }
