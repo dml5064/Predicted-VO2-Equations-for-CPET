@@ -1,48 +1,191 @@
-# Predicted VO₂ Reference Equations for CPET
+# Predicted peak VO₂ reference equations for CPET
 
-This repository provides a structured R implementation of commonly used reference equations for predicted peak oxygen uptake during cardiopulmonary exercise testing (CPET).
+Compare measured peak oxygen uptake with **18 reference equations** for cardiopulmonary exercise testing (CPET). The R calculator reports absolute VO₂ in **mL/min**, shows percent predicted or a Z-score, and flags which comparisons fit the recorded test.
 
-All final predictions are standardized to **absolute peak VO₂ in mL/min**. The tool supports:
+**Version 2.7** adds a version label to the plot. Look for `v2.7` in the lower-right corner and `Wasserman/Guazzi 2012*` on treadmill tests. The asterisk identifies the treadmill adjustment.
 
-- Individual equation calculations
-- Calculation of all available equations from one set of patient inputs
-- Percent-predicted peak VO₂
-- Age- and test-mode applicability flags
-- Batch processing of data frames
-- A compact console summary
-- A horizontal comparison plot of measured and predicted peak VO₂
+## Quick start
 
----
+Save `Percent_predicted_VO2_equations_v2.7.R` in your working directory. The calculator uses standard R packages, including `grid` for plotting. The optional `tibble` package formats summary tables.
 
-## Default equation-selection rule
+### Interactive use
 
-The combined `pred_VO2` output uses:
+Open the script in RStudio and click **Source** to load the entire file. Enter the test data or press **Enter** to reuse saved inputs. After a case, press **Enter** to repeat, **N** for a new case or **Q** to exit. For eligible pediatric cycle tests, **A** opens the Amedro panel.
 
-- **Age <18 years:** Cooper 1984 height-based equation
-- **Age ≥18 years:** FRIEND 2018 De Souza equation
+After exiting, use `rerun_last_vo2(text_scale = 1.15)` for larger text or `rerun_last_vo2(applicable_only = TRUE)` to display only applicable rows. When switching versions, source the new file and reuse the inputs to recalculate the results. An old plot or saved results table will still reflect the earlier calculations.
 
-The other equations are still calculated and retained as separate outputs. They are not used automatically unless selected directly.
+### Scripted use
 
----
+The following examples use synthetic data. Run them in order from the directory containing the script.
 
-## Required inputs
+```r
+options(vo2.autorun = FALSE)
+source("Percent_predicted_VO2_equations_v2.7.R")
+run_vo2_checks()
 
-| Variable | Units / format | Notes |
-|---|---:|---|
-| `sex` | Male / Female | Case-insensitive; `M` and `F` accepted |
-| `age` or `Age` | years | Numeric |
-| `height` | cm | Numeric |
-| `weight` | kg | Numeric |
-| `test_mode` | Treadmill / Cycle | Used for mode-specific applicability and FRIEND 2018 |
-| `Peak_VO2_ml_min` | mL/min | Measured peak VO₂ |
+case <- list(
+  sex = "F", age = 35, height_cm = 165, weight_kg = 86,
+  test_mode = "Treadmill", measured_peak_vo2_ml_min = 1850,
+  race = NA_character_
+)
+run_vo2_from_inputs(case)
+last_vo2_results[, c("Equation", "Predicted_VO2_ml_min",
+                     "Percent_predicted", "Z_score", "Status")]
+```
 
----
+`run_vo2_from_inputs()` prints the summary, draws the plot and saves the case in the current R session. It also creates `last_vo2_inputs`, `last_vo2_tibble`, `last_vo2_console_summary`, `last_vo2_age_reference` and `last_vo2_tibble_compact`. To restore interactive prompts on the next source, set `options(vo2.autorun = TRUE)`.
 
-## Included reference equations
+## Inputs and units
 
-All functions return predicted peak VO₂ in **mL/min**.
+| Batch column | Expected value | Notes |
+|---|---|---|
+| `sex` | `M`, `F`, `Male` or `Female` | Case-insensitive |
+| `Age` or `age` | Years | Use decimal years when available |
+| `height` | cm | Enter standing height |
+| `weight` | kg | Enter measured body weight |
+| `test_mode` | `Treadmill` or `Cycle` | A missing or blank batch mode defaults to treadmill and is flagged |
+| `Peak_VO2_ml_min` | mL/min | Optional in batch mode. Convert mL/kg/min to mL/min by multiplying by weight in kg |
+| `race` | `White`, `Black` or `Other` | Used only by Burstein. Leave missing if unknown |
 
-### 1. Cooper 1984 — weight-based pediatric equation
+The list passed to `run_vo2_from_inputs()` uses the field names in the quick start. For equation functions, use named arguments because the order of height and weight varies.
+
+## Reading the comparison plot
+
+The header shows the measured peak VO₂ and test characteristics. A dashed blue line marks the measured value. Each horizontal segment connects it to the equation's reference value. A point to the right means the reference value exceeds the measurement.
+
+| Marker | Interpretation |
+|---|---|
+| Blue diamond | Applicable default equation |
+| Green circle | Applicable equation or TM-NW comparator |
+| Amber triangle | Different exercise mode |
+| Open circle | Outside an age or body-size range. The status column gives the reason |
+| Cross | Missing input, invalid prediction or unavailable result |
+
+The full plot keeps unavailable rows visible. The status can show multiple reasons, such as `Cycle only` and `Extrapolated`. The rightmost column shows **100 × measured / predicted** or a **Z-score** for Gavotto and Blanchard. For those two equations, the reference column gives the expected VO₂ at Z = 0. The calculator flags Z < −2 only for applicable results.
+
+### Default selection
+
+| Age | Automatic equation |
+|---|---|
+| <18 years | Cooper 1984 height-based |
+| ≥18 years | FRIEND 2, de Souza e Silva 2018 |
+
+Selection and applicability are separate. At ages 18 and 19, the calculator still selects FRIEND 2 but flags the age because the coded range starts at 20. It does not automatically substitute another equation. FRIEND stays in numerical order on the plot.
+
+### Wasserman and the treadmill adjustment
+
+**Wasserman/Guazzi 2012** implements the full sex- and weight-specific calculation in [Guazzi et al., *Circulation* 2012, Table 2](https://doi.org/10.1161/CIR.0b013e31826fb946). Step 4 multiplies the cycle prediction by **1.11** for a treadmill test. The plot adds an asterisk and a citation only when that adjustment is shown. The measured VO₂ stays unchanged.
+
+Hansen/Wasserman 2001 and simplified Wasserman 1999 retain their original cycle calculations. The multiplier applies only to `guazzi2012`.
+
+### Santana body composition and normal-weight comparisons
+
+**TM** means treadmill, **BC** means body composition and **NW** means normal weight. The `santana2026` alias selects TM-BC or Cycle-BC by test mode. Select `santana2026_tm_nw` explicitly for the normal-weight comparison.
+
+- For BMI ≥18.5 and <40 kg/m², TM-NW serves as a comparator across weight categories. Its reference group had BMI 18.5–24.9.
+- For BMI <18.5 or ≥40, all three estimates remain visible when calculable and are marked **Extrapolated**. The applicable-only view excludes them.
+- Both treadmill equations also check height of 150–220 cm and weight of 40–150 kg. Age and test mode are checked separately.
+
+## Equation index
+
+Use the key in `calc_pred_and_percent()`. The age and mode columns describe the checks in v2.7. They do not establish clinical validity for a particular patient, disease population or test effort.
+
+| Reference | Key | Age in years | Mode |
+|---|---|---|---|
+| Cooper 1984, weight | `cooper_weight` | <18 | Both |
+| Cooper 1984, height | `cooper_height` | <18 | Both |
+| Gavotto 2023, Z-score | `gavotto2023` | 5–18 | Cycle |
+| Blanchard 2018, Z-score | `blanchard2018` | 12 to <18 | Cycle |
+| Burstein 2021 | `burstein2021` | 6–18 | Cycle |
+| Hansen/Wasserman 2001 | `hansen2001` | ≥18 | Cycle |
+| Wasserman 1999, simplified | `wasserman1999_simplified` | M 34–74, F 29–73 | Cycle |
+| Wasserman/Guazzi 2012 | `guazzi2012` | ≥18 | Both |
+| FRIEND 1, Myers 2017 | `friend2017_myers` | 20 to <80 | Treadmill |
+| FRIEND 2, de Souza e Silva 2018 | `friend2018_desouza` | 20 to <86 | Both |
+| FRIEND 3, Nevill 2019 | `friend2019_nevill` | ≥20 | Treadmill |
+| Santana 2026 TM-BC | `santana2026_tm` | 18 to <80 | Treadmill |
+| Santana 2026 TM-NW | `santana2026_tm_nw` | 18 to <80 | Treadmill |
+| Santana 2026 Cycle-BC | `santana2026_cycle` | 18 to <80 | Cycle |
+| Blackie 1989 | `blackie1989` | >55 to 80 | Cycle |
+| Jones 1985 | `jones1985` | 15–71 | Cycle |
+| Koch 2009 / SHIP, Pistea implementation | `koch2009_pistea` | >65 to 80 | Cycle |
+| Hakola 2011 | `hakola2011` | 57–78 | Cycle |
+
+The single-equation calculator also accepts `"FRIEND 1"`, `"FRIEND 2"` and `"FRIEND 3"`. The legacy key `gavotto_amedro2023` maps to Gavotto peak VO₂. Blanchard additionally checks BMI-for-age Z from −2 to +2.
+
+## Examples
+
+### Compare one equation across test modes
+
+```r
+guazzi <- function(mode) {
+  calc_pred_and_percent(
+    equation = "guazzi2012", sex = "M", age = 50, height = 180,
+    weight = 85, peak_vo2_ml_min = 2150, test_mode = mode
+  )
+}
+bike <- guazzi("Cycle")
+tm <- guazzi("Treadmill")
+stopifnot(isTRUE(all.equal(tm$pred_ml_min, 1.11 * bike$pred_ml_min)))
+tm$percent_pred
+```
+
+### Get all 18 rows without drawing a plot
+
+```r
+results <- calculate_all_vo2_predictions(
+  sex = "F", age = 35, height = 165, weight = 86,
+  peak_vo2_ml_min = 1850, test_mode = "Treadmill"
+)
+stopifnot(nrow(results) == 18)
+subset(results, Overall_applicable,
+       select = c(Equation, Predicted_VO2_ml_min, Percent_predicted, Status))
+```
+
+Use `Default_equation` to find the automatic selection. Inspect `Age_appropriate`, `Mode_appropriate`, `Size_appropriate`, `Size_reason`, `BMI_extrapolated` and `Input_requirements_met` to understand each status.
+
+### Process a data frame
+
+```r
+tests <- data.frame(
+  sex = c("F", "M"), Age = c(15, 45), height = c(165, 180),
+  weight = c(55, 85), test_mode = c("Cycle", "Treadmill"),
+  Peak_VO2_ml_min = c(1800, 2400), HR_peak = c(188, 170)
+)
+out <- add_pred_vo2_columns(tests, amedro_cols = c(hr_peak = "HR_peak"))
+out[, c("pred_VO2_equation", "pred_VO2", "perc_pred_VO2",
+        "applicable_default", "VO2_test_mode_assumed", "input_note")]
+```
+
+The function retains each input row. Map custom column names with `sex_col`, `age_col`, `height_col`, `weight_col`, `test_mode_col`, `peak_vo2_col` and `race_col`.
+
+| Output | Meaning |
+|---|---|
+| `pred_VO2_equation`, `pred_VO2`, `perc_pred_VO2` | Default name, absolute prediction and percent predicted |
+| `applicable_default`, `input_note`, `VO2_test_mode_assumed` | Selection checks, input issues and assumed treadmill mode |
+| `pred_VO2_guazzi2012`, `pred_VO2_guazzi2012_equation` | Mode-specific prediction and label with the treadmill asterisk when used |
+| `pred_VO2_santana2026`, `bmi_extrapolated_santana2026` | Mode-selected BC prediction and BMI flag |
+| `pred_VO2_<key>`, `perc_pred_VO2_<key>`, `applicable_<key>` | Equation-specific fields. Coverage varies by model |
+| `expected_VO2_gavotto2023_z0`, `expected_VO2_blanchard2018_z0` | Pediatric expected VO₂ at Z = 0 |
+| `z_VO2_gavotto2023`, `z_VO2_blanchard2018` | Pediatric Z-scores when measured VO₂ is supplied |
+| `expected_hr_peak_amedro2023`, `z_hr_peak_amedro2023` | Example companion fields generated by the HR mapping above |
+
+### Pediatric cycle panel
+
+Amedro 2023 provides 12 additional CPET parameters for cycle tests at ages 5 to <18. This panel is separate from the 18 peak VO₂ comparisons.
+
+```r
+vo2_amedro_units
+panel <- amedro2023("F", 15, 55, 165, "Cycle", hr_peak = 188, vat = 1200)
+panel
+```
+
+For a saved pediatric cycle case, use `amedro_last(hr_peak = 188, vat = 1200)`. Check `vo2_amedro_units` before mapping other measurements.
+
+<details>
+<summary>Formula notes for the original 10 equations</summary>
+
+### Cooper 1984, weight-based pediatric equation
 
 #### Male
 
@@ -56,17 +199,13 @@ Predicted VO₂ = 52.8 × weight − 303.4
 Predicted VO₂ = 28.5 × weight + 288.2
 ```
 
-Inputs: sex and weight in kg.
+Use weight in kg.
 
-Function:
-
-```r
-pred_cooper_weight()
-```
+R function `pred_cooper_weight()`
 
 ---
 
-### 2. Cooper 1984 — height-based pediatric equation
+### Cooper 1984, height-based pediatric equation
 
 #### Male
 
@@ -80,19 +219,15 @@ Predicted VO₂ = 43.6 × height − 4547.1
 Predicted VO₂ = 22.5 × height − 1837.8
 ```
 
-Inputs: sex and height in cm.
+Use height in cm.
 
-Function:
-
-```r
-pred_cooper_height()
-```
+R function `pred_cooper_height()`
 
 This is the default equation for patients younger than 18 years.
 
 ---
 
-### 3. Hansen/Wasserman 2001 — textbook clinical equation
+### Hansen/Wasserman 2001, textbook clinical equation
 
 This is the detailed Hansen/Wasserman equation reproduced in the Wasserman exercise-testing textbook. It is retained separately from the simplified Wasserman equation below.
 
@@ -102,13 +237,13 @@ This is the detailed Hansen/Wasserman equation reproduced in the Wasserman exerc
 Ideal weight = 0.79 × height − 60.7
 ```
 
-Base prediction:
+Base prediction
 
 ```text
 0.0337 × height − 0.000165 × age × height − 1.963
 ```
 
-Weight adjustment:
+Weight adjustment
 
 ```text
 If actual weight ≥ ideal weight:
@@ -134,15 +269,11 @@ The internal result is calculated in L/min and converted to mL/min.
 
 For adults younger than 30 years, the equation uses age 30.
 
-Function:
-
-```r
-pred_hansen2001()
-```
+R function `pred_hansen2001()`
 
 ---
 
-### 4. Wasserman 1999 — simplified equation
+### Wasserman 1999, simplified equation
 
 This is the simplified Wasserman equation reproduced in Pistea et al. It is included as a **separate equation** and does not replace the detailed Hansen/Wasserman textbook implementation.
 
@@ -160,13 +291,9 @@ Predicted VO₂ = (22.78 − 0.17 × age) × (weight + 43)
 
 The output is already in mL/min.
 
-Function:
+R function `pred_wasserman1999_simplified()`
 
-```r
-pred_wasserman1999_simplified()
-```
-
-Age ranges represented in the source populations:
+Source age ranges
 
 - Male: 34–74 years
 - Female: 29–73 years
@@ -175,29 +302,25 @@ This equation is treated as cycle-ergometry specific in the applicability displa
 
 ---
 
-### 5. FRIEND Registry 2017 — Myers
+### FRIEND 1, Myers 2017
 
 ```text
 VO₂max (mL/kg/min) =
 79.9 − 0.39 × age − 13.7 × sex − 0.127 × weight(lb)
 ```
 
-Sex coding:
+Sex coding
 
 - Male = 0
 - Female = 1
 
 The result is converted from mL/kg/min to mL/min by multiplying by body weight in kg.
 
-Function:
-
-```r
-pred_friend2017_myers()
-```
+R function `pred_friend2017_myers()`
 
 ---
 
-### 6. FRIEND Registry 2018 — De Souza
+### FRIEND 2, de Souza e Silva 2018
 
 ```text
 VO₂max (mL/kg/min) =
@@ -209,28 +332,21 @@ VO₂max (mL/kg/min) =
 − 0.46 × mode term
 ```
 
-Coding:
+Model coding
 
 - Sex term: male = 1, female = 2
 - Mode term: treadmill = 1, cycle = 2
 
 The result is converted from mL/kg/min to mL/min by multiplying by body weight in kg.
 
-Function:
-
-```r
-pred_friend2018_desouza()
-```
+R function `pred_friend2018_desouza()`
 
 This is the default equation for patients aged 18 years or older.
 
-Reference:
-
-de Souza e Silva CG, Kaminsky LA, Arena R, et al. A reference equation for maximal aerobic power for treadmill and cycle ergometer exercise testing: analysis from the FRIEND registry. *European Journal of Preventive Cardiology*. 2018;25:742–750.
 
 ---
 
-### 7. Blackie 1989 — adults older than 55 years
+### Blackie 1989, adults older than 55 years
 
 Cycle-ergometry equation.
 
@@ -256,21 +372,14 @@ VO₂max (L/min) =
 
 The result is converted from L/min to mL/min.
 
-Function:
+R function `pred_blackie1989()`
 
-```r
-pred_blackie1989()
-```
+Coded age range 56–80 years.
 
-Derivation range used by the tool: 56–80 years.
-
-Reference:
-
-Blackie SP, Fairbarn MS, McElvaney GN, et al. Prediction of maximal oxygen uptake and power during cycle ergometry in subjects older than 55 years of age. *American Review of Respiratory Disease*. 1989;139:1424–1429.
 
 ---
 
-### 8. Jones 1985
+### Jones 1985
 
 Cycle-ergometry equation.
 
@@ -282,26 +391,22 @@ VO₂max (L/min) =
 − 4.31
 ```
 
-Sex coding:
+Sex coding
 
 - Male = 0
 - Female = 1
 
 The result is converted from L/min to mL/min.
 
-Function:
+R function `pred_jones1985()`
 
-```r
-pred_jones1985()
-```
-
-Derivation range used by the tool: 15–71 years.
+Coded age range 15–71 years.
 
 ---
 
-### 9. Koch 2009 / SHIP — Pistea implementation
+### Koch 2009 / SHIP, Pistea implementation
 
-The current implementation uses the categorical coding reproduced in the Pistea table:
+The implementation uses the following Pistea categories.
 
 - Age >65 years = 5
 - Male = 1
@@ -309,19 +414,15 @@ The current implementation uses the categorical coding reproduced in the Pistea 
 - BMI ≤25 kg/m² = 0
 - BMI >25 kg/m² = 1
 
-Because the Pistea table only provides the age-category code needed for adults older than 65 years, the current implementation is intentionally restricted to that group.
+Because the Pistea table only provides the age-category code needed for adults older than 65 years, the calculator flags results outside the coded range.
 
-Function:
+R function `pred_koch2009_pistea()`
 
-```r
-pred_koch2009_pistea()
-```
-
-For younger patients, the result is returned as `NA`.
+The direct function warns outside the coded range. The comparison can still display the extrapolated result with an age flag.
 
 ---
 
-### 10. Hakola 2011
+### Hakola 2011
 
 Cycle-ergometry equation.
 
@@ -339,270 +440,20 @@ VO₂max (L/min) = 3.475 − 0.031 × age
 
 The result is converted from L/min to mL/min.
 
-Function:
+R function `pred_hakola2011()`
 
-```r
-pred_hakola2011()
-```
+Coded age range 57–78 years.
 
-Derivation range: 57–78 years.
+</details>
 
----
+## Selected references
 
-## Main functions
-
-### Normalization and validation
-
-| Function | Purpose |
-|---|---|
-| `normalize_sex()` | Standardizes sex to `Male` or `Female` |
-| `normalize_test_mode()` | Standardizes mode to `Treadmill` or `Cycle` |
-| `read_num()` | Reads numeric values in the interactive workflow |
-| `assert_required_cols()` | Confirms required data-frame columns exist |
-| `safe_prediction()` | Returns `NA` rather than stopping when an equation cannot be calculated |
-
----
-
-### Individual equation functions
-
-```r
-pred_cooper_weight()
-pred_cooper_height()
-pred_hansen2001()
-pred_wasserman1999_simplified()
-pred_friend2017_myers()
-pred_friend2018_desouza()
-pred_blackie1989()
-pred_jones1985()
-pred_koch2009_pistea()
-pred_hakola2011()
-```
-
----
-
-### Generic single-equation calculator
-
-```r
-calc_pred_and_percent(
-  equation,
-  sex,
-  age,
-  weight,
-  height,
-  peak_vo2_ml_min,
-  test_mode = "Treadmill"
-)
-```
-
-Supported equation names:
-
-```r
-"cooper_weight"
-"cooper_height"
-"hansen2001"
-"wasserman1999_simplified"
-"friend2017_myers"
-"friend2018_desouza"
-"blackie1989"
-"jones1985"
-"koch2009_pistea"
-"hakola2011"
-```
-
-The returned list contains:
-
-```r
-pred_ml_min
-percent_pred
-```
-
-Percent predicted is calculated as:
-
-```r
-percent_pred = measured_peak_vo2 / predicted_peak_vo2 * 100
-```
-
----
-
-## Calculate all equations for one patient
-
-```r
-calculate_all_vo2_predictions(
-  sex,
-  age,
-  height,
-  weight,
-  peak_vo2_ml_min,
-  test_mode = "Treadmill"
-)
-```
-
-This function returns one row per equation with:
-
-- Equation name
-- Predicted peak VO₂ in mL/min
-- Percent predicted
-- Age appropriateness
-- Test-mode appropriateness
-- Overall applicability
-- Derivation age range
-- Interpretation/status
-
----
-
-## Interactive Source workflow
-
-When the file is sourced interactively in R or RStudio, the user enters:
-
-1. Sex
-2. Age
-3. Height in cm
-4. Weight in kg
-5. Test mode
-6. Measured peak VO₂ in mL/min
-
-The tool then:
-
-- Calculates all available equations
-- Calculates percent predicted for each
-- Flags age and mode applicability
-- Prints a compact console summary
-- Prints derivation-age ranges separately
-- Identifies the primary default equation
-- Generates the comparison plot
-
-Objects retained in the global environment:
-
-```r
-last_vo2_inputs
-last_vo2_results
-last_vo2_tibble
-last_vo2_console_summary
-last_vo2_age_reference
-last_vo2_tibble_compact
-```
-
----
-
-## Comparison plot
-
-The interactive plot displays:
-
-- Measured peak VO₂ as a black X and dotted vertical reference line
-- Age- and mode-appropriate equations as dark red filled circles
-- Age-appropriate equations with a mode mismatch as dark red triangles
-- Equations outside the derivation age range as light red open circles
-- Horizontal segments showing the difference between measured and predicted VO₂
-- Predicted VO₂ and percent predicted labels below each point
-- An x-axis spanning the lowest and highest finite values with additional padding
-- A white legend box with a black outline
-
-Equations that return `NA` are retained in tabular output but omitted from the plot.
-
----
-
-## Bulk data-frame calculator
-
-```r
-add_pred_vo2_columns(
-  DF,
-  sex_col = "sex",
-  age_col = "Age",
-  height_col = "height",
-  weight_col = "weight",
-  test_mode_col = "test_mode",
-  peak_vo2_col = "Peak_VO2_ml_min"
-)
-```
-
-The function:
-
-1. Validates required columns
-2. Normalizes sex and test mode
-3. Adds unit-conversion columns
-4. Calculates all implemented equations
-5. Adds the default combined `pred_VO2`
-6. Adds the name of the selected default equation
-7. Calculates percent predicted when measured peak VO₂ is present
-
----
-
-## Bulk output columns
-
-| Output column | Description |
-|---|---|
-| `weight_lbs` | Weight converted from kg to lb |
-| `height_in` | Height converted from cm to inches |
-| `pred_VO2_cooper_weight` | Cooper weight-based prediction |
-| `pred_VO2_cooper_height` | Cooper height-based prediction |
-| `pred_VO2_hansen2001` | Detailed Hansen/Wasserman textbook prediction |
-| `pred_VO2_wasserman1999_simplified` | Simplified Wasserman prediction |
-| `pred_VO2_friend2017_myers` | FRIEND 2017 prediction |
-| `pred_VO2_friend2018_desouza` | FRIEND 2018 prediction |
-| `pred_VO2_blackie1989` | Blackie prediction |
-| `pred_VO2_jones1985` | Jones prediction |
-| `pred_VO2_koch2009_pistea` | Koch/SHIP Pistea implementation |
-| `pred_VO2_hakola2011` | Hakola prediction |
-| `pred_VO2` | Default age-based prediction |
-| `pred_VO2_equation` | Name of the default equation used |
-| `perc_pred_VO2` | Percent predicted using the default equation |
-
----
-
-## Example: bulk use
-
-```r
-DF_with_pred <- add_pred_vo2_columns(
-  DF,
-  sex_col = "sex",
-  age_col = "Age",
-  height_col = "height",
-  weight_col = "weight",
-  test_mode_col = "test_mode",
-  peak_vo2_col = "Peak_VO2_ml_min"
-)
-```
-
----
-
-## Example: individual equation
-
-```r
-res <- calc_pred_and_percent(
-  equation = "wasserman1999_simplified",
-  sex = "Male",
-  age = 61,
-  weight = 75,
-  height = 178,
-  peak_vo2_ml_min = 1292,
-  test_mode = "Cycle"
-)
-
-res$pred_ml_min
-res$percent_pred
-```
-
----
-
-## Example: all-equation calculation
-
-```r
-all_results <- calculate_all_vo2_predictions(
-  sex = "Male",
-  age = 61,
-  height = 178,
-  weight = 75,
-  peak_vo2_ml_min = 1292,
-  test_mode = "Cycle"
-)
-
-all_results
-```
-
----
-
-## References
-
+- Santana et al. (2026). FRIEND body composition equations for [treadmill](https://doi.org/10.1093/eurjpc/zwaf045) and [cycle ergometry](https://doi.org/10.1136/bmjsem-2025-003127).
+- Amedro et al. (2023). [Pediatric CPET reference values, Table 2](https://doi.org/10.1186/s40798-023-00622-3).
+- Nevill et al. [Allometric FRIEND equations](https://doi.org/10.1016/j.pcad.2019.11.011).
+- Blanchard et al. (2018). [Pediatric CPET reference values](https://doi.org/10.1249/MSS.0000000000001559).
+- Myers et al. (2017). [FRIEND treadmill equation](https://doi.org/10.1016/j.pcad.2017.03.002).
+- Guazzi et al. (2012). [Clinical recommendations for cardiopulmonary exercise testing data assessment in specific patient populations](https://doi.org/10.1161/CIR.0b013e31826fb946). *Circulation*. 126(18), 2261–2274. Table 2, steps 1–4.
 - Blackie SP, Fairbarn MS, McElvaney GN, et al. Prediction of maximal oxygen uptake and power during cycle ergometry in subjects older than 55 years of age. *Am Rev Respir Dis*. 1989;139:1424–1429.
 - Cooper DM, Weiler-Ravell D. Gas exchange response to exercise in children. *Am Rev Respir Dis*. 1984;129:S47–S48.
 - de Souza e Silva CG, Kaminsky LA, Arena R, et al. A reference equation for maximal aerobic power for treadmill and cycle ergometer exercise testing: analysis from the FRIEND registry. *Eur J Prev Cardiol*. 2018;25:742–750.
@@ -610,14 +461,3 @@ all_results
 - Jones NL, Makrides L, Hitchcock C, et al. Normal standards for an incremental progressive cycle ergometer test. *Am Rev Respir Dis*. 1985;131:700–708.
 - Pistea C, Lonsdorfer E, Doutreleau S, et al. Maximal aerobic capacity in ageing subjects: actual measurements versus predicted values. *ERJ Open Res*. 2016;2:00068-2015.
 - Sietsema KE, Stringer WW, Sue DY, Ward S. *Wasserman & Whipp's Principles of Exercise Testing and Interpretation*. 6th ed. Lippincott Williams & Wilkins; 2020.
-
----
-
-## Notes
-
-- All final predictions are expressed in **mL/min**.
-- Percent predicted is measured divided by predicted, multiplied by 100.
-- Age and mode flags indicate applicability to the source population; they do not independently validate an equation for a specific clinical population.
-- Equations derived from cycle ergometry should not be assumed interchangeable with treadmill reference values.
-- The detailed Hansen/Wasserman and simplified Wasserman equations are intentionally retained as separate implementations.
-- For reproducible analyses, call the functions directly rather than relying only on the interactive Source workflow.
