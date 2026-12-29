@@ -1,6 +1,10 @@
 # ============================================================
 # Predicted VO2 (ml/min) and Percent Predicted Calculator
-# Version 2.7 | Guazzi treadmill adjustment, Santana flags and versioned plots
+# Version 3.1 | Cooper adaptive pediatric default. Original Cooper rows unchanged.
+# Height <130 cm uses measured weight (local adaptation, not ideal weight).
+# Otherwise BMI <19 selects tall/thin, BMI >=19 selects standard.
+# Run vo2_references() or vo2_references("Wasserman") after sourcing.
+# Only guazzi2012 applies the treadmill x1.11 in this version.
 #
 # Source this file to start. The plot reflows on resize. Replot the last case
 # with rerun_last_vo2(text_scale = 1.15) or rerun_last_vo2(applicable_only = TRUE).
@@ -13,6 +17,7 @@
 # Equations (all return ml/min unless noted):
 #   1) Cooper 1984 (weight-based, children) -> ml/min
 #   2) Cooper 1984 (height-based, children) -> ml/min
+#   2a) Cooper adaptive, sex-specific, treadmill x1.08 (short/tall-thin) or x1.075 (standard)
 #   3) Gavotto 2023 (pediatric cycle VO2) -> expected mL/min at Z=0 and Z-score
 #   4) Burstein 2021 (pediatric age/sex/BMI/race model; cycle) -> ml/min
 #   5) Hansen/Wasserman 2001 (cycle implementation) -> mL/min
@@ -46,7 +51,7 @@
 #   Peak_VO2_ml_min   = measured peak VO2 (ml/min)
 #
 # Automatic equation-selection logic:
-#   age < 18                         -> Cooper 1984 height-based
+#   age < 18                         -> Cooper adaptive
 #   age >= 18                        -> FRIEND 2018 De Souza
 #   The primary rule is unchanged. Ages 18-19 are flagged as extrapolations.
 #
@@ -70,6 +75,95 @@
 
 
 # ============================================================
+# =====================================================================
+# REFERENCE INDEX | Search by equation key, author, DOI or topic.
+# vo2_references()                       # all sources
+# vo2_references("Wasserman")            # all related implementations
+# vo2_references("guazzi2012")           # source and treadmill rule
+# View(vo2_references())                 # searchable RStudio table
+# No network or additional packages required. Each row links one or more
+# calculator keys to a source. Secondary tables are identified explicitly.
+# =====================================================================
+vo2_references <- function(query = NULL) {
+  ref <- function(keys, citation, locator, note) {
+    data.frame(equations = keys, citation = citation,
+               url = if (startsWith(locator, "https://")) locator else paste0("https://doi.org/", locator),
+               implementation = note, stringsAsFactors = FALSE)
+  }
+  refs <- rbind(
+    ref("cooper_weight",
+        "Cooper DM et al. Aerobic parameters of exercise as a function of body size during growth in children. J Appl Physiol. 1984;56:628-634.",
+        "10.1152/jappl.1984.56.3.628", "Weight-based cycle reference. No treadmill multiplier in this version."),
+    ref("cooper_height",
+        "Cooper DM, Weiler-Ravell D. Gas exchange response to exercise in children. Am Rev Respir Dis. 1984;129:S47-S48.",
+        "10.1164/arrd.1984.129.2P2.S47", "Original height-based cycle reference without a treadmill adjustment."),
+    ref("gavotto2023, gavotto_amedro2023",
+        "Gavotto A et al. Reference values of aerobic fitness in the contemporary paediatric population. Eur J Prev Cardiol. 2023.",
+        "10.1093/eurjpc/zwad054", "Peak VO2 Z-score and expected VO2 at Z=0. Second key is a legacy alias."),
+    ref("burstein2021",
+        "Burstein DS et al. Normative values for cardiopulmonary exercise stress testing using ramp cycle ergometry in children and adolescents. J Pediatr. 2021.",
+        "10.1016/j.jpeds.2020.09.018", "Pediatric cycle model with age, sex, BMI and race."),
+    ref("hansen2001",
+        "Wasserman K et al. Principles of Exercise Testing and Interpretation. 5th ed. Lippincott Williams & Wilkins, 2012.",
+        "https://search.worldcat.org/search?q=isbn%3A9781609138998",
+        "Chapter 7, Tables 7.1 and 7.2, Hansen/Wasserman. Reference 52 is Hansen JE, personal communication, 2001. Cycle only. The code uses an age floor of 30."),
+    ref("hansen2001, wasserman1999_simplified, guazzi2012",
+        "Hansen JE, Sue DY, Wasserman K. Predicted values for clinical exercise testing. Am Rev Respir Dis. 1984;129:S49-S55.",
+        "10.1164/arrd.1984.129.2P2.S49", "Historical background. See the specific source for each implementation."),
+    ref("wasserman1999_simplified, jones1985, koch2009_pistea, hakola2011",
+        "Pistea C et al. Maximal aerobic capacity in ageing subjects: actual measurements versus predicted values. ERJ Open Res. 2016;2:00068-2015.",
+        "10.1183/23120541.00068-2015", "Table 1. Simplified Wasserman 1999 uses actual weight and has no treadmill adjustment. Koch uses the oldest age category."),
+    ref("guazzi2012",
+        "Guazzi M et al. Clinical recommendations for cardiopulmonary exercise testing data assessment in specific patient populations. Circulation. 2012;126:2261-2274.",
+        "10.1161/CIR.0b013e31826fb946", "Wasserman/Guazzi 2012*. Table 2, steps 1-4. Multiply the weight-adjusted prediction by 1.11 once for treadmill only. Never adjust measured VO2."),
+    ref("cooper_adaptive, jones1985, hansen2001",
+        "Rhodes J, Alexander ME, Opotowsky AR, eds. Exercise Physiology for the Pediatric and Congenital Cardiologist. Springer, 2019.",
+        "10.1007/978-3-030-16818-6", "Chapter 11 p. 54 and appendix pp. 321-322. Cooper adaptive is a local selection rule based on Cooper and Rhodes. Below 130 cm it uses measured weight instead of growth-chart ideal weight. At >=130 cm BMI <19 selects weight, otherwise height. Treadmill x1.08 for either weight branch and x1.075 for height. Original Cooper rows retain cycle coefficients. The appendix Jones formula differs from jones1985."),
+    ref("friend2017_myers, FRIEND 1",
+        "Myers J et al. A reference equation for normal standards for VO2 max: analysis from the FRIEND registry. Prog Cardiovasc Dis. 2017.",
+        "10.1016/j.pcad.2017.03.002", "Treadmill. Weight input converted to pounds."),
+    ref("friend2018_desouza, FRIEND 2",
+        "de Souza e Silva CG et al. A reference equation for maximal aerobic power for treadmill and cycle ergometer exercise testing: analysis from the FRIEND registry. Eur J Prev Cardiol. 2018.",
+        "10.1177/2047487318763958", "Treadmill and cycle. Adult default is a calculator policy."),
+    ref("friend2019_nevill, FRIEND 3",
+        "Nevill AM et al. Improving reference equations for cardiorespiratory fitness using multiplicative allometric rather than additive linear models. Prog Cardiovasc Dis. 2019.",
+        "10.1016/j.pcad.2019.11.011", "Equation 6, p. 520. Allometric treadmill model."),
+    ref("santana2026_tm, santana2026_tm_nw, santana2026",
+        "Santana EJ et al. Reference equations for peak oxygen uptake for treadmill cardiopulmonary exercise tests based on the NHANES lean body mass equations, a FRIEND registry study. Eur J Prev Cardiol. 2026.",
+        "10.1093/eurjpc/zwaf045", "TM-BC body composition and TM-NW normal-weight comparator. The mode alias selects BC."),
+    ref("santana2026_cycle, santana2026",
+        "Santana EJ et al. Reference equations for peak oxygen uptake during cycle ergometry based on body composition estimates. BMJ Open Sport Exerc Med. 2026.",
+        "10.1136/bmjsem-2025-003127", "Cycle-BC. BMI outside 18.5 to <40 flagged as extrapolated."),
+    ref("blackie1989",
+        "Blackie SP et al. Prediction of maximal oxygen uptake and power during cycle ergometry in subjects older than 55 years of age. Am Rev Respir Dis. 1989.",
+        "10.1164/ajrccm/139.6.1424", "Sex-specific cycle equations."),
+    ref("jones1985",
+        "Jones NL et al. Normal standards for an incremental progressive cycle ergometer test. Am Rev Respir Dis. 1985.",
+        "10.1164/arrd.1985.131.5.700", "Height, age and sex model as reproduced by Pistea, Table 1."),
+    ref("koch2009_pistea",
+        "Koch B et al. Reference values for cardiopulmonary exercise testing in healthy volunteers: the SHIP study. Eur Respir J. 2009.",
+        "10.1183/09031936.00074208", "SHIP source. See Pistea, Table 1 for the restricted implementation."),
+    ref("hakola2011",
+        "Hakola L et al. Cardiorespiratory fitness in aging men and women: the DR's EXTRA study. Scand J Med Sci Sports. 2011.",
+        "10.1111/j.1600-0838.2010.01127.x", "Sex-specific age equations as reproduced by Pistea, Table 1."),
+    ref("blanchard2018",
+        "Blanchard J et al. New reference values for cardiopulmonary exercise testing in children. Med Sci Sports Exerc. 2018.",
+        "10.1249/MSS.0000000000001559", "Tables 2-3. Peak VO2 Z-score and corrected weight."),
+    ref("blanchard2018",
+        "World Health Organization. Growth reference data for 5-19 years. BMI-for-age, 2007.",
+        "https://www.who.int/tools/growth-reference-data-for-5to19-years/indicators/bmi-for-age",
+        "Source for embedded sex-specific BMI thresholds and interpolation."),
+    ref("amedro2023",
+        "Amedro P et al. Reference values of cardiopulmonary exercise test parameters in the contemporary paediatric population. Sports Med Open. 2023.",
+        "10.1186/s40798-023-00622-3", "Table 2. Companion cycle panel, separate from the Gavotto peak VO2 model.")
+  )
+  if (is.null(query)) return(refs)
+  if (!is.character(query) || length(query) != 1L || is.na(query))
+    stop("Supply one search string or omit query.")
+  keep <- Reduce('|', lapply(refs, function(x) grepl(tolower(trimws(query)), tolower(x), fixed = TRUE)))
+  refs[keep, , drop = FALSE]
+}
+
 # Helpers
 # ============================================================
 
@@ -132,6 +226,7 @@ assert_required_cols <- function(df, required) {
 # Cooper - WEIGHT-based VO2max (children)
 # J Appl Physiol 1984
 # ------------------------------------------------------------
+# Sources: vo2_references("cooper_weight")
 pred_cooper_weight <- function(sex, weight) {
   sex <- normalize_sex(sex)
   if (sex == "Male") {
@@ -145,13 +240,33 @@ pred_cooper_weight <- function(sex, weight) {
 # Cooper - HEIGHT-based VO2max (children)
 # Am Rev Respir Dis 1984
 # ------------------------------------------------------------
+# Sources: vo2_references("cooper_height")
 pred_cooper_height <- function(sex, height) {
-  sex <- normalize_sex(sex)
-  if (sex == "Male") {
-    43.6 * height - 4547.1
-  } else {
-    22.5 * height - 1837.8
-  }
+  if (normalize_sex(sex) == "Male") 43.6 * height - 4547.1 else 22.5 * height - 1837.8
+}
+
+# Local adaptive rule based on Cooper 1984 and Rhodes et al. (2019).
+# All weights are measured kg, including below 130 cm. The textbook uses
+# ideal weight-for-height for that branch. Height in cm, prediction in mL/min.
+cooper_variant <- function(weight, height) {
+  if (height < 130) return("Short stature")
+  bmi <- weight / (height / 100)^2
+  if (bmi < 19 - 1e-12) "Tall/thin" else "Standard"
+}
+
+cooper_factor <- function(variant, test_mode) {
+  if (normalize_test_mode(test_mode) == "Cycle") return(1)
+  if (variant == "Standard") 1.075 else 1.08
+}
+
+pred_cooper_adaptive <- function(sex, weight, height, test_mode = "Cycle") {
+  male <- normalize_sex(sex) == "Male"
+  variant <- cooper_variant(weight, height)
+  base <- switch(variant,
+                 "Short stature" = if (male) 42 * weight else 38 * weight,
+                 "Tall/thin" = if (male) 52.8 * weight - 303 else 28.5 * weight + 288,
+                 "Standard" = if (male) 43.6 * height - 4547 else 22.5 * height - 1838)
+  base * cooper_factor(variant, test_mode)
 }
 
 # ------------------------------------------------------------
@@ -159,6 +274,7 @@ pred_cooper_height <- function(sex, height) {
 # Output: ml/min (converted from L/min)
 # Age floor: 30 y
 # ------------------------------------------------------------
+# Sources: vo2_references("hansen2001")
 pred_hansen2001 <- function(sex, age, weight, height) {
   sex <- normalize_sex(sex)
   
@@ -207,6 +323,7 @@ pred_hansen2001 <- function(sex, age, weight, height) {
 # This is retained as a separate equation and does not replace the
 # Hansen/Wasserman textbook implementation above.
 # ------------------------------------------------------------
+# Sources: vo2_references("wasserman1999_simplified")
 pred_wasserman1999_simplified <- function(sex, age, weight) {
   sex <- normalize_sex(sex)
   
@@ -224,6 +341,7 @@ pred_wasserman1999_simplified <- function(sex, age, weight) {
 # Apply the treadmill factor to the weight-adjusted prediction only.
 guazzi_note <- "* Treadmill prediction = cycle prediction x 1.11 (Guazzi et al., Circulation 2012, Table 2)"
 guazzi_label <- function(mode) ifelse(mode == "Treadmill", "Wasserman/Guazzi 2012*", "Wasserman/Guazzi 2012")
+# Sources: vo2_references("guazzi2012")
 pred_guazzi2012 <- function(sex, age, weight, height, test_mode) {
   male <- normalize_sex(sex) == "Male"
   ideal <- if (male) 0.79 * height - 60.7 else 0.65 * height - 42.8
@@ -240,6 +358,7 @@ pred_guazzi2012 <- function(sex, age, weight, height, test_mode) {
 # FRIEND 1 | Myers 2017, treadmill. DOI 10.1016/j.pcad.2017.03.002
 # Original output: ml/kg/min; converted to ml/min
 # ------------------------------------------------------------
+# Sources: vo2_references("friend2017_myers")
 pred_friend2017_myers <- function(sex, age, weight) {
   sex <- normalize_sex(sex)
   
@@ -258,6 +377,7 @@ pred_friend2017_myers <- function(sex, age, weight) {
 # FRIEND 2 | de Souza e Silva 2018. DOI 10.1177/2047487318763958
 # Original output: ml/kg/min; converted to ml/min
 # ------------------------------------------------------------
+# Sources: vo2_references("friend2018_desouza")
 pred_friend2018_desouza <- function(
     sex,
     age,
@@ -290,6 +410,7 @@ pred_friend2018_desouza <- function(
 # DOI 10.1016/j.pcad.2019.11.011
 # Use kg and cm. The published model returns ml/kg/min.
 # ------------------------------------------------------------
+# Sources: vo2_references("friend2019_nevill")
 pred_friend2019_nevill <- function(sex, age, weight, height) {
   female <- as.integer(normalize_sex(sex) == "Female")
   if (!is.finite(age) || !is.finite(weight) || weight <= 0 ||
@@ -306,6 +427,7 @@ pred_friend2019_nevill <- function(sex, age, weight, height) {
 # Enter actual mass in kg and height in cm. No fat measurement
 # or extra multiplication by weight is required.
 # ------------------------------------------------------------
+# Sources: vo2_references("santana2026_tm")
 pred_santana2026_tm <- function(sex, age, weight, height) {
   sex <- normalize_sex(sex)
   if (!is.finite(age) || !is.finite(weight) || weight <= 0 ||
@@ -319,6 +441,7 @@ pred_santana2026_tm <- function(sex, age, weight, height) {
 }
 
 # NW describes the derivation sample. Keep the patient's actual weight.
+# Sources: vo2_references("santana2026_tm_nw")
 pred_santana2026_tm_nw <- function(sex, age, weight, height) {
   sex <- normalize_sex(sex)
   if (!is.finite(age) || !is.finite(weight) || weight <= 0 ||
@@ -336,6 +459,7 @@ pred_santana2026_tm_nw <- function(sex, age, weight, height) {
 # Simplified equations on pp. 3-4, in ml/min. The published
 # male coefficient for body mass in kg is negative.
 # ------------------------------------------------------------
+# Sources: vo2_references("santana2026_cycle")
 pred_santana2026_cycle <- function(sex, age, weight, height) {
   sex <- normalize_sex(sex)
   if (!is.finite(age) || !is.finite(weight) || weight <= 0 ||
@@ -358,6 +482,7 @@ santana2026_key <- function(test_mode) {
   }
 }
 
+# Sources: vo2_references("santana2026")
 pred_santana2026 <- function(sex, age, weight, height, test_mode = "Treadmill") {
   fn <- vo2_new_friend_models[[santana2026_key(test_mode)]]
   fn(sex, age, weight, height)
@@ -447,6 +572,7 @@ vo2_friend_checks <- function(key, age, weight, height, mode) {
 #   VO2max = 0.0142*height - 0.0115*age +
 #            0.00974*weight - 0.651
 # ------------------------------------------------------------
+# Sources: vo2_references("blackie1989")
 pred_blackie1989 <- function(sex, age, weight, height) {
   sex <- normalize_sex(sex)
   
@@ -489,6 +615,7 @@ pred_blackie1989 <- function(sex, age, weight, height) {
 # Sex coding: male = 0, female = 1
 # Function output: ml/min
 # ------------------------------------------------------------
+# Sources: vo2_references("jones1985")
 pred_jones1985 <- function(sex, age, height) {
   sex <- normalize_sex(sex)
   sex01 <- if (sex == "Male") 0 else 1
@@ -515,6 +642,7 @@ pred_jones1985 <- function(sex, age, height) {
 # This implementation is intentionally restricted to age >65 because
 # Pistea only provides the age-category coding needed for that group.
 # ------------------------------------------------------------
+# Sources: vo2_references("koch2009_pistea")
 pred_koch2009_pistea <- function(sex, age, weight, height) {
   sex <- normalize_sex(sex)
   
@@ -559,6 +687,7 @@ pred_koch2009_pistea <- function(sex, age, weight, height) {
 # Women: VO2max = 3.475 - 0.031*age (L/min)
 # Function output: ml/min
 # ------------------------------------------------------------
+# Sources: vo2_references("hakola2011")
 pred_hakola2011 <- function(sex, age) {
   sex <- normalize_sex(sex)
   
@@ -600,6 +729,7 @@ pred_hakola2011 <- function(sex, age) {
 # Percent predicted is intentionally not used for this model.
 # Inputs: height in cm, weight in kg, VO2 in ml/min.
 # ------------------------------------------------------------
+# Sources: vo2_references("gavotto2023")
 pred_gavotto2023 <- function(sex, weight, height) {
   sex <- normalize_sex(sex)
   
@@ -667,6 +797,7 @@ zscore_gavotto_amedro2023 <- zscore_gavotto2023
 #
 # Output: predicted peak VO2 in ml/min.
 # ------------------------------------------------------------
+# Sources: vo2_references("burstein2021")
 pred_burstein2021 <- function(sex, age, weight, height, race) {
   sex <- normalize_sex(sex)
   race <- normalize_race(race)
@@ -719,7 +850,7 @@ vo2_check_inputs <- function(age, weight, height, peak = NA_real_) {
 }
 
 vo2_primary <- function(age) {
-  ifelse(age < 18, "Cooper 1984 height-based", "FRIEND 2018 De Souza")
+  ifelse(age < 18, "Cooper adaptive", "FRIEND 2018 De Souza")
 }
 
 # Blanchard et al. 2018. DOI 10.1249/MSS.0000000000001559
@@ -853,6 +984,7 @@ blanchard2018_reference <- function(sex, age, weight, height) {
        age_ok = TRUE)
 }
 
+# Sources: vo2_references("blanchard2018")
 pred_blanchard2018 <- function(sex, age, weight, height) {
   blanchard2018_reference(sex, age, weight, height)$expected
 }
@@ -875,6 +1007,7 @@ vo2_amedro_units <- c(hr_peak = "bpm", rer_peak = "ratio", workload_peak = "W",
                       oues = "mL/min", vt_peak = "L", rr_peak = "breaths/min",
                       breathing_reserve = "%", veqco2_peak = "ratio", veqo2_peak = "ratio")
 
+# Sources: vo2_references("amedro2023")
 amedro2023 <- function(sex, age, weight, height, test_mode, ...) {
   vo2_check_inputs(age, weight, height)
   if (age < 5 || age >= 18 || normalize_test_mode(test_mode) != "Cycle")
@@ -1010,6 +1143,7 @@ calc_pred_and_percent <- function(
     "blanchard2018" = pred_blanchard2018(sex, age, weight, height),
     "cooper_weight" = pred_cooper_weight(sex, weight),
     "cooper_height" = pred_cooper_height(sex, height),
+    "cooper_adaptive" = pred_cooper_adaptive(sex, weight, height, test_mode),
     "gavotto2023" = pred_gavotto2023(
       sex, weight, height
     ),
@@ -1047,7 +1181,7 @@ calc_pred_and_percent <- function(
     stop(
       paste(
         "Unknown equation. Use:",
-        "cooper_weight, cooper_height, gavotto2023, blanchard2018,",
+        "cooper_weight, cooper_height, cooper_adaptive, gavotto2023, blanchard2018,",
         "gavotto_amedro2023 (legacy alias),",
         "burstein2021, guazzi2012, hansen2001, wasserman1999_simplified,",
         "friend2017_myers, friend2018_desouza, friend2019_nevill,",
@@ -1076,6 +1210,17 @@ calc_pred_and_percent <- function(
     reference_type = if (is_z) "Expected VO2 at Z = 0" else "Predicted VO2"
   )
   
+  if (equation %in% c("cooper_height","cooper_weight","cooper_adaptive")) {
+    result$equation <- equation
+    result$age_appropriate <- age < 18
+    result$mode_appropriate <- normalize_test_mode(test_mode) == "Cycle" || equation == "cooper_adaptive"
+    if (equation == "cooper_adaptive") {
+      result$variant <- cooper_variant(weight, height)
+      result$multiplier <- cooper_factor(result$variant, test_mode)
+    }
+    result$size_appropriate <- equation != "cooper_height" || height >= 130
+    result$overall_applicable <- result$age_appropriate && result$mode_appropriate && result$size_appropriate
+  }
   if (equation %in% names(vo2_friend_labels)) {
     check <- vo2_friend_checks(equation, age, weight, height,
                                normalize_test_mode(test_mode))
@@ -1137,7 +1282,7 @@ calc_pred_and_percent <- function(
 # VO2_test_mode_assumed identifies these rows for review.
 #
 # Selection:
-#   age < 18                      -> Cooper 1984 height-based
+#   age < 18                      -> Cooper adaptive
 #   age >= 18                     -> FRIEND 2018
 # ============================================================
 
@@ -1219,6 +1364,12 @@ add_pred_vo2_columns <- function(
   DF$height_in <- height / 2.54
   DF$pred_VO2_cooper_weight <- run(pred_cooper_weight, sex, weight)
   DF$pred_VO2_cooper_height <- run(pred_cooper_height, sex, height)
+  DF$pred_VO2_cooper_adaptive <- run(pred_cooper_adaptive, sex, weight, height, mode, valid = ok & !is.na(mode))
+  DF$cooper_variant <- rep(NA_character_, n)
+  idx <- which(ok)
+  if (length(idx)) DF$cooper_variant[idx] <- mapply(cooper_variant, weight[idx], height[idx])
+  DF$cooper_multiplier <- run(cooper_factor, DF$cooper_variant, mode, valid = ok & !is.na(mode))
+  DF$applicable_cooper_adaptive <- ok & age < 18 & is.finite(DF$pred_VO2_cooper_adaptive) & DF$pred_VO2_cooper_adaptive > 0
   DF$expected_VO2_gavotto2023_z0 <- run(pred_gavotto2023, sex, weight, height)
   DF$pred_VO2_gavotto_amedro2023 <- DF$expected_VO2_gavotto2023_z0
   DF$pred_VO2_burstein2021 <- run(pred_burstein2021, sex, age, weight, height, race,
@@ -1238,12 +1389,14 @@ add_pred_vo2_columns <- function(
   DF$pred_VO2_hakola2011 <- run(pred_hakola2011, sex, age)
   DF$pred_VO2_blackie1989 <- run(pred_blackie1989, sex, age, weight, height)
   
-  DF$pred_VO2 <- ifelse(age < 18, DF$pred_VO2_cooper_height, DF$pred_VO2_friend2018_desouza)
+  DF$pred_VO2 <- ifelse(age < 18, DF$pred_VO2_cooper_adaptive, DF$pred_VO2_friend2018_desouza)
   DF$pred_VO2_equation <- vo2_primary(age)
   note(is.finite(DF$pred_VO2) & DF$pred_VO2 <= 0, "nonpositive default prediction")
   DF$pred_VO2[!is.finite(DF$pred_VO2) | DF$pred_VO2 <= 0] <- NA_real_
   if (has_peak) {
     DF$perc_pred_VO2 <- pct(DF$pred_VO2)
+    for (key in c("cooper_adaptive","cooper_height","cooper_weight"))
+      DF[[paste0("perc_pred_VO2_",key)]] <- pct(DF[[paste0("pred_VO2_",key)]])
     DF$z_VO2_gavotto2023 <- run(zscore_gavotto2023, sex, weight, height, peak,
                                 valid = ok & is.finite(peak))
     DF$gavotto2023_impaired_aerobic_fitness <- ifelse(
@@ -1374,12 +1527,9 @@ calculate_all_vo2_predictions <- function(
   names(friend_values) <- unname(vo2_friend_labels[names(friend_values)])
   
   predictions <- c(
-    "Cooper 1984 weight-based" = safe_prediction(
-      pred_cooper_weight(sex, weight)
-    ),
-    "Cooper 1984 height-based" = safe_prediction(
-      pred_cooper_height(sex, height)
-    ),
+    "Cooper adaptive" = safe_prediction(pred_cooper_adaptive(sex, weight, height, test_mode)),
+    "Cooper 1984 height-based" = safe_prediction(pred_cooper_height(sex, height)),
+    "Cooper 1984 weight-based" = safe_prediction(pred_cooper_weight(sex, weight)),
     "Gavotto 2023 Z-score" = safe_prediction(
       pred_gavotto2023(sex, weight, height)
     ),
@@ -1427,8 +1577,7 @@ calculate_all_vo2_predictions <- function(
   z_scores["Blanchard 2018 Z-score"] <- (peak_vo2_ml_min - bl$expected) / bl$sd
   
   age_appropriate <- c(
-    age < 18,
-    age < 18,
+    rep(age < 18, 3),
     age >= 5 && age <= 18,
     bl$age_ok,
     age >= 6 && age <= 18,
@@ -1443,7 +1592,8 @@ calculate_all_vo2_predictions <- function(
   )
   
   mode_appropriate <- c(
-    TRUE, TRUE,                         # Cooper
+    TRUE,                               # Cooper adaptive
+    rep(test_mode == "Cycle", 2),       # Original Cooper
     rep(test_mode == "Cycle", 5),       # Gavotto through Wasserman 1999
     TRUE,
     vapply(friend_checks, function(x) x$mode_ok, logical(1)),
@@ -1454,8 +1604,7 @@ calculate_all_vo2_predictions <- function(
   )
   
   age_range <- c(
-    "<18 years",
-    "<18 years",
+    rep("<18 years", 3),
     "5-18 years",
     "12 to <18 years, WHO BMI-for-age Z from -2 to +2",
     "6-18 years; BMI 5th-95th percentile in derivation cohort",
@@ -1472,6 +1621,9 @@ calculate_all_vo2_predictions <- function(
   # Only apply size checks to equations for which these limits are coded.
   size_appropriate <- rep(TRUE, length(predictions))
   size_range <- rep("", length(predictions))
+  is_ch <- names(predictions) == "Cooper 1984 height-based"
+  size_appropriate[is_ch] <- height >= 130
+  size_range[is_ch] <- "Height >=130 cm"
   is_bl <- names(predictions) == "Blanchard 2018 Z-score"
   size_appropriate[is_bl] <- !bl$age_ok || isTRUE(bl$bmi_ok)
   size_range[is_bl] <- "BMI-for-age Z from -2 to +2"
@@ -1523,7 +1675,10 @@ calculate_all_vo2_predictions <- function(
     check.names = FALSE
   )
   
-  attr(results, "vo2_version") <- "v2.7"
+  adaptive <- results$Equation == "Cooper adaptive"
+  results$Cooper_variant <- ifelse(adaptive, cooper_variant(weight, height), NA_character_)
+  results$Cooper_multiplier <- ifelse(adaptive, cooper_factor(cooper_variant(weight, height), test_mode), NA_real_)
+  attr(results, "vo2_version") <- "v3.1"
   results$Overall_applicable <-
     results$Age_appropriate &
     results$Mode_appropriate &
@@ -1557,6 +1712,8 @@ calculate_all_vo2_predictions <- function(
       results$Size_reason[i]), collapse = " | ")
   }
   results$Status[!is.finite(predictions) & age_appropriate] <- "Not calculable"
+  results$Size_reason[is_ch & !size_appropriate] <- "Height <130 cm"
+  results$Status[is_ch & !size_appropriate] <- "Height <130 cm"
   results$Status[is.finite(predictions) & predictions <= 0] <- "Invalid prediction"
   results$Status[!input_requirements_met] <- "Race required for Burstein 2021"
   results$Status[results$Default_equation & results$Overall_applicable] <- "Default"
@@ -1656,6 +1813,10 @@ plot_all_vo2_predictions <- function(
   why[finite & !valid] <- "Invalid"
   group[finite & !valid] <- 5L
   why[primary & !fits] <- ifelse(!age_ok[primary & !fits], "Default / age", "Default invalid")
+  if (patient_age < 18) {
+    variant <- cooper_variant(patient_weight_kg, patient_height_cm)
+    label[primary] <- paste("Cooper adaptive |", variant)
+  }
   plot_df$Plot_label <- label
   plot_df$Plot_group <- group
   plot_df$Plot_status <- why
@@ -1941,9 +2102,9 @@ print_vo2_prediction_results <- function(results, measured_vo2_ml_min) {
   
   cat("\nPrimary automatic equation under the current rule:\n")
   primary <- if (isTRUE(results$Age_appropriate[
-    results$Equation == "Cooper 1984 height-based"
+    results$Equation == "Cooper adaptive"
   ])) {
-    "Cooper 1984 height-based"
+    "Cooper adaptive"
   } else {
     "FRIEND 2018 De Souza"
   }
@@ -2125,7 +2286,7 @@ run_vo2_from_inputs <- function(
   cat("-----------------\n")
   cat(sprintf("%.1f ml/min\n", inputs$measured_peak_vo2_ml_min))
   
-  cat("\nPREDICTION SUMMARY  |  v2.7\n")
+  cat("\nPREDICTION SUMMARY  |  v3.1\n")
   cat("------------------\n")
   cat("FRIEND 1 = Myers | FRIEND 2 = de Souza e Silva | FRIEND 3 = Nevill\n")
   if (any(console_summary$Equation == guazzi_label("Treadmill"))) cat(guazzi_note, "\n")
@@ -2166,6 +2327,8 @@ run_vo2_from_inputs <- function(
   cat("--------------------------\n")
   cat(vo2_display_labels(primary_equation), "\n")
   chosen <- all_vo2_results[all_vo2_results$Equation == primary_equation, ]
+  if (inputs$age < 18) cat(sprintf("  %s | %s x%s\n", chosen$Cooper_variant,
+                                   inputs$test_mode, chosen$Cooper_multiplier))
   if (!isTRUE(chosen$Overall_applicable)) cat("  ", chosen$Status, "\n", sep = "")
   santana <- all_vo2_results[all_vo2_results$Santana_by_mode, ]
   santana$Equation <- vo2_display_labels(santana$Equation)
@@ -2288,7 +2451,7 @@ run_vo2_checks <- function() {
                   Peak_VO2_ml_min = c(600, 2.4, 2000, 1500))
   o <- add_pred_vo2_columns(d)
   stopifnot(nrow(o) == 4,
-            is.na(o$pred_VO2[1]), is.na(o$perc_pred_VO2[1]),
+            o$pred_VO2[1] == 42 * 16 * 1.08, is.finite(o$perc_pred_VO2[1]), o$pred_VO2_cooper_height[1] < 0,
             is.finite(o$pred_VO2[2]), is.na(o$perc_pred_VO2[2]),
             is.na(o$pred_VO2[3]), grepl("sex", o$input_note[3]),
             is.finite(o$pred_VO2[4]), is.na(o$pred_VO2_burstein2021[4]))
@@ -2313,11 +2476,20 @@ run_vo2_checks <- function() {
             is.na(pred_blanchard2018("M", 18, 50, 150)))
   r <- calculate_all_vo2_predictions("F", 15, 160, 50, 1800, "C")
   j <- r$Equation == "Blanchard 2018 Z-score"
-  stopifnot(nrow(r) == 18L, sum(r$Default_equation) == 1L,
+  stopifnot(nrow(r) == 19L, sum(r$Default_equation) == 1L,
             r$Overall_applicable[j], is.na(r$Percent_predicted[j]))
   z <- calc_pred_and_percent("blanchard2018", "F", 15, 50, 160, 1800, "T")
   stopifnot(!z$overall_applicable, is.na(z$impaired_aerobic_fitness))
   
+  near(pred_cooper_adaptive("M", 35, 129, "T"), 42 * 35 * 1.08, 1e-6)
+  near(pred_cooper_adaptive("F", 22, 129, "C"), 38 * 22, 1e-6)
+  near(pred_cooper_adaptive("M", 30, 130, "C"), 52.8 * 30 - 303, 1e-6)
+  near(pred_cooper_adaptive("F", 42.74, 150, "T"), (28.5 * 42.74 + 288) * 1.08, 1e-6)
+  near(pred_cooper_adaptive("M", 42.75, 150, "T"), (43.6 * 150 - 4547) * 1.075, 1e-6)
+  near(pred_cooper_adaptive("F", 60, 150, "C"), 1537, 1e-6)
+  near(pred_cooper_height("F", 150), 1537.2, 1e-6)
+  near(pred_cooper_weight("F", 60), 1998.2, 1e-6)
+  stopifnot(r$Equation[r$Default_equation] == "Cooper adaptive")
   # Companion: confirm linear and log equations and optional batch fields.
   panel <- amedro2023("F", 15, 55, 165, "C", hr_peak = 188.1, vat = 1200)
   stopifnot(nrow(panel) == 12L, panel$Z_score[1] == 0)
@@ -2352,6 +2524,15 @@ run_vo2_checks <- function() {
     ids <- vo2_plot_order(view$Equation, groups, fit, TRUE)
     stopifnot(setequal(ids, which(fit)))
   }
+  # Ensure every comparison and the separate pediatric panel have sources.
+  keys <- c("cooper_adaptive", "cooper_weight", "cooper_height", "gavotto2023", "burstein2021",
+            "hansen2001", "wasserman1999_simplified", names(vo2_friend_labels),
+            "blackie1989", "jones1985", "koch2009_pistea", "hakola2011",
+            "blanchard2018", "guazzi2012", "amedro2023")
+  refs <- vo2_references()
+  stopifnot(all(keys %in% unlist(strsplit(refs$equations, ", ", fixed = TRUE))),
+            all(startsWith(refs$url, "https://")),
+            any(grepl("1.11", vo2_references("GUAZZI2012")$implementation, fixed = TRUE)))
   cat("All VO2 calculator checks passed.\n")
   invisible(TRUE)
 }
@@ -2363,7 +2544,7 @@ run_vo2_checks <- function() {
 
 if (interactive() && isTRUE(getOption("vo2.autorun", TRUE))) {
   
-  cat("\nAll-Equation Predicted VO2 Calculator v2.7\n")
+  cat("\nAll-Equation Predicted VO2 Calculator v3.1\n")
   cat("====================================\n")
   cat("Enter patient/test information once.\n")
   cat("Afterward, press Enter to rerun the same case,\n")
